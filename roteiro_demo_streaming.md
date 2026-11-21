@@ -17,7 +17,7 @@ crawler 2025-26 ─► sql/05 ──┘          │                          �
                                        │                    └─► bronze.player_stats_stream_errors (dead-letter)
                                        ▼                          ▼
                          silver.player_season_hybrid  (batch + streaming, coluna `origem`)
-                                       │  CALL gold.sp_ranking_parcial_2027()   ← só sob comando
+                                       │  CALL gold.sp_ranking_parcial_2027()   ← todo dia 07:30 + sob comando
                                        ▼
                          gold.player_season_features ─► ML.PREDICT (model_btree_ballon_dor, treinado só no histórico)
                            ├─► gold.predictions_2526 / top30_2026 / indicados_2026_vs_previsto / top3_2026_congelado
@@ -38,7 +38,7 @@ Duração do teste completo: ~40 min (15 deles esperando o Dataflow subir).
 No Cloud Shell:
 
 ```bash
-cd ~/PDM_trabalho_2 && git pull
+cd ~/PDM_ballon-dor-hybrid-pipeline-gcp && git pull
 gcloud config set project trabalho-pdm-joao-fut
 export GOOGLE_CLOUD_PROJECT=trabalho-pdm-joao-fut
 
@@ -158,16 +158,18 @@ gcloud run jobs execute producer-fbref --region us-central1 --update-env-vars LI
 
 Rode a consulta 3 de novo. ✅ `brutos` sobe 50, `tratados` não muda. O Bronze guarda tudo; a Silver descarta a repetição.
 
-> Isso vale enquanto o mesmo job do Dataflow estiver ligado e no mesmo dia (UTC). Se o job for drenado e ligado de novo, o estado zera, e a view continua pegando só a última coleta.
+> O Dataflow lembra cada chave por 30 dias, então o mesmo snapshot republicado amanhã (pelo Scheduler) também é descartado. O que zera o estado é drenar o job e ligar de novo; nesse caso a view continua pegando só a última coleta.
 
 ---
 
 ## 4. Gold: batch + streaming no mesmo modelo
 
-### 4.1 Ranking parcial 2027 (sob comando)
+### 4.1 Ranking parcial 2027 (agendado às 07:30; aqui, na hora)
+
+A scheduled query `gold-hibrida-diaria` já roda isto todo dia depois do job. Na demo, rode na hora para incluir o que acabou de chegar:
 
 ```sql
-CALL `trabalho-pdm-joao-fut.gold.sp_ranking_parcial_2027`();
+CALL `gold.sp_ranking_parcial_2027`();
 
 SELECT origem, split, season_label, COUNT(*) AS jogadores
 FROM gold.player_season_features
@@ -255,7 +257,7 @@ curl -s -X POST "$URL/predict" -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" -d @pedido.json | python3 -m json.tool
 ```
 
-As predições vêm na mesma ordem dos jogadores do `top3.json`. O score pode diferir um pouco do `gold.ranking_parcial_2027`: a API usa média e desvio da 2026-27 do dia do export (`sql/08`), e o `CALL` recalcula com os dados de agora.
+As predições vêm na mesma ordem dos jogadores do `top3.json`. O score bate com o `gold.ranking_parcial_2027` quando a API subiu depois do último `CALL` (cada `CALL` exporta a média e o desvio que a API lê na subida). Se a API já estava ligada antes do `CALL`, ela ainda usa os números antigos até a próxima subida.
 
 ### 5.5 API x BigQuery (evidência para os slides)
 

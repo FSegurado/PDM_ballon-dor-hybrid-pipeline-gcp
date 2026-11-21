@@ -29,7 +29,9 @@ from apache_beam.coders import BooleanCoder
 from apache_beam.metrics import Metrics
 from apache_beam.options.pipeline_options import PipelineOptions, SetupOptions, StandardOptions
 from apache_beam.transforms import window
-from apache_beam.transforms.userstate import ReadModifyWriteStateSpec
+from apache_beam.transforms.timeutil import TimeDomain
+from apache_beam.transforms.userstate import ReadModifyWriteStateSpec, TimerSpec, on_timer
+from apache_beam.utils.timestamp import Duration
 
 # permite rodar direto do repositório sem instalar o pacote (no Dataflow ele vem via setup.py)
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -37,7 +39,7 @@ from ballon_common import get_project_id  # noqa: E402
 from ballon_common.preprocessing import InvalidRecord, error_row, parse_event  # noqa: E402
 
 ERRORS_TAG = "errors"
-DEDUP_WINDOW_SECONDS = 24 * 60 * 60  # janela da deduplicação em memória: 1 dia
+DEDUP_TTL_SECONDS = 30 * 24 * 60 * 60  # quanto tempo uma chave fica lembrada: 30 dias
 
 
 # --------------------------------------------------------------------------------------
@@ -120,34 +122,42 @@ class ParseEvent(beam.DoFn):
 
 
 # --------------------------------------------------------------------------------------
-# Etapa 4: deduplicação (estado por chave, dentro de janelas de 1 dia)
+# Etapa 4: deduplicação (estado por chave, lembrado por 30 dias)
 # --------------------------------------------------------------------------------------
 class DropDuplicates(beam.DoFn):
-    """Mantém só a primeira ocorrência de cada record_key na janela.
+    """Mantém só a primeira ocorrência de cada record_key por DEDUP_TTL_SECONDS.
 
-    Cobre reentrega do Pub/Sub (entrega "pelo menos uma vez") e o replay em loop do produtor.
-    Duplicatas em janelas diferentes não causam erro: a view escolhe a última coleta.
+    Cobre reentrega do Pub/Sub (entrega "pelo menos uma vez"), o replay em loop do produtor e o
+    job diário que republica o mesmo snapshot enquanto o crawler não sobe um novo. Um timer
+    (tempo do evento) apaga a chave depois do prazo, para o estado não crescer sem limite.
     """
 
     SEEN = ReadModifyWriteStateSpec("seen", BooleanCoder())
+    EXPIRY = TimerSpec("expiry", TimeDomain.WATERMARK)
 
     def __init__(self):
         self.duplicates = Metrics.counter("silver", "duplicatas_descartadas")
 
-    def process(self, keyed, seen=beam.DoFn.StateParam(SEEN)):
+    def process(self, keyed, ts=beam.DoFn.TimestampParam, seen=beam.DoFn.StateParam(SEEN),
+                expiry=beam.DoFn.TimerParam(EXPIRY)):
         _, row = keyed
         if seen.read():
             self.duplicates.inc()
             return
         seen.write(True)
+        expiry.set(ts + Duration(seconds=DEDUP_TTL_SECONDS))
         yield row
+
+    @on_timer(EXPIRY)
+    def expire(self, seen=beam.DoFn.StateParam(SEEN)):
+        seen.clear()
 
 
 class Deduplicate(beam.PTransform):
     def expand(self, rows):
         return (
             rows
-            | "Janela1Dia" >> beam.WindowInto(window.FixedWindows(DEDUP_WINDOW_SECONDS))
+            | "JanelaGlobal" >> beam.WindowInto(window.GlobalWindows())
             | "ChaveDedup" >> beam.Map(lambda r: (r["record_key"], r))
             | "RemoveDuplicatas" >> beam.ParDo(DropDuplicates())
         )

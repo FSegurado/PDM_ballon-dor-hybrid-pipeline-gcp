@@ -4,6 +4,7 @@ import json
 import apache_beam as beam
 from apache_beam.testing.test_pipeline import TestPipeline
 from apache_beam.testing.util import assert_that, equal_to
+from apache_beam.transforms import window
 
 from pipeline.streaming_pipeline import ERRORS_TAG, Deduplicate, ParseEvent, to_message
 
@@ -33,3 +34,17 @@ def test_pipeline_valida_deduplica_e_separa_erros():
                     label="silver")
         assert_that(parsed[ERRORS_TAG] | beam.Map(lambda r: (r["message_id"], r["error_stage"])),
                     equal_to([("5", "parse")]), label="dead_letter")
+
+
+def test_mesmo_snapshot_republicado_dias_depois_e_duplicata():
+    # o job diário republica o snapshot sem mudança: 2 dias depois ainda é a mesma linha
+    dia = 24 * 60 * 60
+    entrada = [(mensagem("Lamine Yamal", msg_id="1"), 0),
+               (mensagem("Lamine Yamal", msg_id="2"), 2 * dia),
+               (mensagem("Lamine Yamal", gols="8.0", msg_id="3"), 3 * dia)]
+    with TestPipeline() as p:
+        msgs = (p | beam.Create(entrada)
+                  | beam.Map(lambda e: window.TimestampedValue(to_message(e[0]), e[1])))
+        parsed = msgs | beam.ParDo(ParseEvent()).with_outputs(ERRORS_TAG, main="valid")
+        silver = parsed.valid | Deduplicate()
+        assert_that(silver | beam.Map(lambda r: r["message_id"]), equal_to(["1", "3"]))
