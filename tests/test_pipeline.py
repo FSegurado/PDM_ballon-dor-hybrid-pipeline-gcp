@@ -4,16 +4,32 @@ import json
 import apache_beam as beam
 from apache_beam.testing.test_pipeline import TestPipeline
 from apache_beam.testing.util import assert_that, equal_to
-from apache_beam.transforms import window
 
-from pipeline.streaming_pipeline import ERRORS_TAG, Deduplicate, ParseEvent, to_message
+from pipeline.streaming_pipeline import (ERRORS_TAG, Deduplicate, ParseEvent, build, parse_args,
+                                         to_message)
 
 
-def mensagem(player, gols="7.0", msg_id="m"):
-    data = json.dumps({"event_id": msg_id, "snapshot_date": "2026-10-20", "payload": {
+def mensagem(player, gols="7.0", msg_id="m", coleta="2026-10-20"):
+    data = json.dumps({"event_id": msg_id, "snapshot_date": coleta, "payload": {
         "league": "ESP-La Liga", "season": "2627", "team": "Barcelona", "player": player,
         "born_": "2007.0", "Playing Time_Min": "669.0", "Performance_Gls": gols}})
     return json.dumps({"data": data, "message_id": msg_id, "attributes": {}})
+
+
+def roda_local(tmp_path, linhas):
+    """Roda o build() no modo local (--input_file) e devolve a Silver gravada e os contadores."""
+    entrada = tmp_path / "mensagens.jsonl"
+    entrada.write_text("\n".join(linhas), encoding="utf-8")
+    args, _ = parse_args(["--input_file", str(entrada), "--output_dir", str(tmp_path)])
+    p = TestPipeline()
+    build(p, args)
+    result = p.run()
+    result.wait_until_finish()
+    silver = [json.loads(linha) for linha in
+              (tmp_path / "silver.jsonl").read_text(encoding="utf-8").splitlines()]
+    contadores = {f"{c.key.metric.namespace}/{c.key.metric.name}": c.committed
+                  for c in result.metrics().query()["counters"]}
+    return silver, contadores
 
 
 def test_pipeline_valida_deduplica_e_separa_erros():
@@ -25,7 +41,8 @@ def test_pipeline_valida_deduplica_e_separa_erros():
         json.dumps({"data": "{quebrado", "message_id": "5", "attributes": {}}),
     ]
     with TestPipeline() as p:
-        msgs = p | beam.Create(entrada) | beam.Map(to_message)
+        # sem reshuffle: a dedup por mudança depende da ordem de chegada
+        msgs = p | beam.Create(entrada, reshuffle=False) | beam.Map(to_message)
         parsed = msgs | beam.ParDo(ParseEvent()).with_outputs(ERRORS_TAG, main="valid")
         silver = parsed.valid | Deduplicate()
 
@@ -36,15 +53,13 @@ def test_pipeline_valida_deduplica_e_separa_erros():
                     equal_to([("5", "parse")]), label="dead_letter")
 
 
-def test_mesmo_snapshot_republicado_dias_depois_e_duplicata():
-    # o job diário republica o snapshot sem mudança: 2 dias depois ainda é a mesma linha
-    dia = 24 * 60 * 60
-    entrada = [(mensagem("Lamine Yamal", msg_id="1"), 0),
-               (mensagem("Lamine Yamal", msg_id="2"), 2 * dia),
-               (mensagem("Lamine Yamal", gols="8.0", msg_id="3"), 3 * dia)]
-    with TestPipeline() as p:
-        msgs = (p | beam.Create(entrada)
-                  | beam.Map(lambda e: window.TimestampedValue(to_message(e[0]), e[1])))
-        parsed = msgs | beam.ParDo(ParseEvent()).with_outputs(ERRORS_TAG, main="valid")
-        silver = parsed.valid | Deduplicate()
-        assert_that(silver | beam.Map(lambda r: r["message_id"]), equal_to(["1", "3"]))
+def test_mesmo_snapshot_enviado_2_vezes_gera_0_linhas_novas(tmp_path):
+    def snapshot(dia, coleta, gols_lamine="7.0"):
+        return [mensagem("Lamine Yamal", gols_lamine, f"{dia}-lamine", coleta),
+                mensagem("Raphinha", "5.0", f"{dia}-raphinha", coleta)]
+
+    silver, contadores = roda_local(tmp_path, snapshot("d1", "2026-10-20")
+                                    + snapshot("d2", "2026-10-21")                    # sem mudança
+                                    + snapshot("d3", "2026-10-27", gols_lamine="8.0"))  # Lamine marcou
+    assert sorted(r["message_id"] for r in silver) == ["d1-lamine", "d1-raphinha", "d3-lamine"]
+    assert contadores["silver/sem_mudanca"] == 3 and contadores["silver/mudancas_emitidas"] == 3

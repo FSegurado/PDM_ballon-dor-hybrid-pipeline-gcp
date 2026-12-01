@@ -237,11 +237,13 @@ def parse_event(data: bytes | str, message_id: str | None = None,
         **numbers,
     }
 
-    # ---- etapa 4 (apoio): chaves de deduplicação ----------------------------------------
-    # business_key: mesmo jogador, mesmo clube, mesma coleta.
-    # record_key: business_key + conteúdo; idêntico em reentrega do Pub/Sub ou replay em loop.
-    row["business_key"] = _sha1(season, league, team, row["player_key"], snapshot_date)
-    row["record_key"] = _sha1(row["business_key"], *(numbers[k] for k in sorted(numbers)), age)
+    # ---- etapa 4 (apoio): chaves da deduplicação por mudança ----------------------------
+    # Nenhuma usa a data da coleta: o snapshot republicado sem mudança gera as mesmas chaves.
+    # entity_key: mesmo jogador, mesmo clube, mesma temporada.
+    # content_key: entity_key + números; leva a entity_key para 2 jogadores com os mesmos
+    # números não colidirem na prova de duplicatas (content_key repetido = duplicata).
+    row["entity_key"] = _sha1(season, league, team, row["player_key"])
+    row["content_key"] = _sha1(row["entity_key"], *(numbers[k] for k in sorted(numbers)), age)
     return row
 
 

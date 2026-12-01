@@ -5,7 +5,7 @@ Pub/Sub  ──►  [A] bronze.player_stats_stream_raw     (evento bruto, como c
           └─►  1 parse + schema
                2 seleção e tipagem      (T1 · passo 1)
                3 padronização de nomes  (T1 · passo 4)
-               4 deduplicação
+               4 deduplicação por mudança (só passa o jogador cujos números mudaram)
                ├─► silver.player_stats_stream          (evento tratado)
                └─► bronze.player_stats_stream_errors   (dead-letter)
 
@@ -25,7 +25,7 @@ import sys
 from datetime import datetime, timezone
 
 import apache_beam as beam
-from apache_beam.coders import BooleanCoder
+from apache_beam.coders import StrUtf8Coder
 from apache_beam.metrics import Metrics
 from apache_beam.options.pipeline_options import PipelineOptions, SetupOptions, StandardOptions
 from apache_beam.transforms import window
@@ -39,7 +39,7 @@ from ballon_common import get_project_id  # noqa: E402
 from ballon_common.preprocessing import InvalidRecord, error_row, parse_event  # noqa: E402
 
 ERRORS_TAG = "errors"
-DEDUP_TTL_SECONDS = 30 * 24 * 60 * 60  # quanto tempo uma chave fica lembrada: 30 dias
+DEDUP_TTL_SECONDS = 30 * 24 * 60 * 60  # quanto tempo um jogador sem eventos fica lembrado: 30 dias
 
 
 # --------------------------------------------------------------------------------------
@@ -122,35 +122,39 @@ class ParseEvent(beam.DoFn):
 
 
 # --------------------------------------------------------------------------------------
-# Etapa 4: deduplicação (estado por chave, lembrado por 30 dias)
+# Etapa 4: deduplicação por mudança (estado por jogador · clube, lembrado por 30 dias)
 # --------------------------------------------------------------------------------------
 class DropDuplicates(beam.DoFn):
-    """Mantém só a primeira ocorrência de cada record_key por DEDUP_TTL_SECONDS.
+    """Só deixa passar o evento cujo conteúdo mudou desde o último emitido da mesma entity_key.
 
-    Cobre reentrega do Pub/Sub (entrega "pelo menos uma vez"), o replay em loop do produtor e o
-    job diário que republica o mesmo snapshot enquanto o crawler não sobe um novo. Um timer
-    (tempo do evento) apaga a chave depois do prazo, para o estado não crescer sem limite.
+    Cada linha da Silver passa a ser uma mudança real ("o jogador X jogou e os números mudaram").
+    Descarta a reentrega do Pub/Sub (entrega "pelo menos uma vez"), o replay do produtor e o
+    snapshot republicado sem mudança, mesmo com outra data de coleta. O timer (tempo do evento)
+    é renovado a cada evento e apaga a chave depois de 30 dias sem eventos dela, para o estado
+    não crescer sem limite.
     """
 
-    SEEN = ReadModifyWriteStateSpec("seen", BooleanCoder())
+    LAST = ReadModifyWriteStateSpec("last_content_key", StrUtf8Coder())
     EXPIRY = TimerSpec("expiry", TimeDomain.WATERMARK)
 
     def __init__(self):
-        self.duplicates = Metrics.counter("silver", "duplicatas_descartadas")
+        self.unchanged = Metrics.counter("silver", "sem_mudanca")
+        self.changed = Metrics.counter("silver", "mudancas_emitidas")
 
-    def process(self, keyed, ts=beam.DoFn.TimestampParam, seen=beam.DoFn.StateParam(SEEN),
+    def process(self, keyed, ts=beam.DoFn.TimestampParam, last=beam.DoFn.StateParam(LAST),
                 expiry=beam.DoFn.TimerParam(EXPIRY)):
         _, row = keyed
-        if seen.read():
-            self.duplicates.inc()
-            return
-        seen.write(True)
         expiry.set(ts + Duration(seconds=DEDUP_TTL_SECONDS))
+        if last.read() == row["content_key"]:
+            self.unchanged.inc()
+            return
+        last.write(row["content_key"])
+        self.changed.inc()
         yield row
 
     @on_timer(EXPIRY)
-    def expire(self, seen=beam.DoFn.StateParam(SEEN)):
-        seen.clear()
+    def expire(self, last=beam.DoFn.StateParam(LAST)):
+        last.clear()
 
 
 class Deduplicate(beam.PTransform):
@@ -158,7 +162,7 @@ class Deduplicate(beam.PTransform):
         return (
             rows
             | "JanelaGlobal" >> beam.WindowInto(window.GlobalWindows())
-            | "ChaveDedup" >> beam.Map(lambda r: (r["record_key"], r))
+            | "ChaveDedup" >> beam.Map(lambda r: (r["entity_key"], r))
             | "RemoveDuplicatas" >> beam.ParDo(DropDuplicates())
         )
 
