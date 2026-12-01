@@ -51,11 +51,10 @@ def extrair_e_limpar_fbref(seasons=["2627"], output_path="players_stats_final.cs
 
     mask = df_clean["league"].isna() & df_clean["team"].isin(bundesliga_teams)
     df_clean.loc[mask, "league"] = "GER-Bundesliga"
+    # Sem forward fill: um time fora da lista ficaria com a liga da linha anterior, sem erro.
+    # Com a liga vazia, o evento cai na dead-letter do Dataflow, onde o problema fica visível.
 
-    # 4. Preenchimento (forward fill) para qualquer lacuna de liga restante
-    df_clean["league"] = df_clean["league"].ffill()
-
-    # 5. Guardar o ficheiro final com separador ';'
+    # 4. Guardar o ficheiro final com separador ';'
     df_clean.to_csv(output_path, sep=";", index=False)
     print(f"[+] Sucesso! Ficheiro final unificado guardado como '{output_path}'.")
     print("Ligas finais presentes no ficheiro:", df_clean["league"].unique())
