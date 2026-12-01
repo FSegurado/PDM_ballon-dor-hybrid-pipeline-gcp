@@ -13,9 +13,12 @@ from __future__ import annotations
 
 import glob
 import json
+import logging
 import math
 import os
 import tempfile
+import threading
+import time
 from typing import Any
 
 import google.auth
@@ -38,7 +41,14 @@ PASSTHROUGH = ["is_league_champion_proxy", "is_ucl_spot_proxy", "is_europe_spot_
 CATEGORICAL = ["pos_primary", "league"]
 
 STATE: dict[str, Any] = {}
+STATS_TTL_SECONDS = int(os.environ.get("STATS_TTL_SECONDS", "3600"))
+DEFAULT_CURRENT_SEASON = 2627
+_STATS_LOCK = threading.Lock()
 app = FastAPI(title="Preditor Ballon d'Or", version="1.0")
+
+
+def _current_season() -> int:
+    return int(os.environ.get("CURRENT_SEASON", str(DEFAULT_CURRENT_SEASON)))
 
 
 # ---------------------------------------------------------------- carga do modelo (startup)
@@ -54,6 +64,47 @@ def _gcs_download_prefix(gcs_uri: str, local_dir: str) -> list[str]:
         blob.download_to_filename(dest)
         files.append(dest)
     return files
+
+
+def _load_stats(prep_uri: str) -> dict[int, dict[str, tuple[float | None, float | None]]]:
+    stats: dict[int, dict[str, tuple[float | None, float | None]]] = {}
+    with tempfile.TemporaryDirectory() as prep_dir:
+        _gcs_download_prefix(prep_uri, prep_dir)
+        for path in glob.glob(os.path.join(prep_dir, "feature_stats_*")):
+            with open(path) as f:
+                for line in f:
+                    if line.strip():
+                        r = json.loads(line)
+                        stats.setdefault(int(r["season"]), {})[r["feature"]] = (r.get("mean"), r.get("std"))
+    return stats
+
+
+def _maybe_reload_stats() -> None:
+    """A11: recarrega as estatísticas do GCS se tiverem mais de STATS_TTL_SECONDS (padrão 1 h)."""
+    prep_uri = STATE.get("prep_uri")
+    if not prep_uri:
+        return
+    if (time.monotonic() - STATE.get("stats_loaded_at", 0.0)) < STATS_TTL_SECONDS:
+        return
+    with _STATS_LOCK:
+        if (time.monotonic() - STATE.get("stats_loaded_at", 0.0)) < STATS_TTL_SECONDS:
+            return
+        try:
+            new_stats = _load_stats(prep_uri)
+        except Exception as exc:  # noqa: BLE001
+            logging.warning("Falha ao recarregar estatísticas do GCS (%s); mantendo cache atual: %s",
+                            prep_uri, exc)
+            return
+        current = _current_season()
+        if not new_stats or current not in new_stats:
+            logging.warning(
+                "Recarga das estatísticas de %s não trouxe a temporada atual %d (encontradas: %s); "
+                "mantendo cache atual.",
+                prep_uri, current, sorted(new_stats),
+            )
+            return
+        STATE["stats"] = new_stats
+        STATE["stats_loaded_at"] = time.monotonic()
 
 
 def _registry_lookup(project: str, region: str, display_name: str) -> dict:
@@ -77,11 +128,17 @@ def load_model() -> None:
     region = os.environ.get("VERTEX_REGION", "us-central1")
     info = _registry_lookup(project, region, os.environ.get("VERTEX_MODEL", "ballon-dor-btree"))
     work = tempfile.mkdtemp()
-    model_dir, prep_dir = os.path.join(work, "model"), os.path.join(work, "prep")
+    model_dir = os.path.join(work, "model")
     _gcs_download_prefix(info["artifact_uri"], model_dir)
     # pré-processamento fica ao lado do artefato: .../v1/model/ -> .../v1/preprocessing/
     prep_uri = info["artifact_uri"].rstrip("/").rsplit("/", 1)[0] + "/preprocessing/"
-    _gcs_download_prefix(prep_uri, prep_dir)
+    stats = _load_stats(prep_uri)
+    current = _current_season()
+    if current not in stats:
+        raise RuntimeError(
+            f"temporada atual {current} ausente nas estatísticas em {prep_uri}; "
+            f"temporadas encontradas: {sorted(stats)}"
+        )
 
     booster = xgb.Booster(model_file=os.path.join(model_dir, "model.bst"))
     with open(os.path.join(model_dir, "assets", "model_metadata.json")) as f:
@@ -91,17 +148,11 @@ def load_model() -> None:
         idx = int(os.path.basename(path).split("_")[0])
         with open(path) as f:
             label_vocab[idx] = f.read().splitlines()
-    stats: dict[int, dict[str, tuple[float | None, float | None]]] = {}
-    for path in glob.glob(os.path.join(prep_dir, "feature_stats_*")):
-        with open(path) as f:
-            for line in f:
-                if line.strip():
-                    r = json.loads(line)
-                    stats.setdefault(int(r["season"]), {})[r["feature"]] = (r.get("mean"), r.get("std"))
     # BQML imputa NULL numérico com a média do treino (guardada no metadata do export)
     feature_means = {name: (meta["features"].get(name) or {}).get("mean") for name in meta["feature_names"]}
     STATE.update(model=booster, feature_names=meta["feature_names"], label_col=meta["label_col"],
-                 label_vocab=label_vocab, stats=stats, registry=info, feature_means=feature_means)
+                 label_vocab=label_vocab, stats=stats, registry=info, feature_means=feature_means,
+                 prep_uri=prep_uri, stats_loaded_at=time.monotonic())
 
 
 # ---------------------------------------------------------------- pré-processamento
@@ -165,6 +216,10 @@ def model_info() -> dict:
 
 @app.post("/predict")
 def predict(req: Pedido) -> dict:
+    _maybe_reload_stats()
+    if not req.instances:
+        return {"modelo": {"vertex": STATE["registry"]["name"], "versao": STATE["registry"]["version_id"]},
+                "predicoes": []}
     rows, seasons = [], []
     for j in req.instances:
         inst = j.model_dump()
@@ -178,6 +233,14 @@ def predict(req: Pedido) -> dict:
         seasons.append(j.season)
     dm = xgb.DMatrix(np.array(rows, dtype=float), missing=np.nan)
     preds = STATE["model"].predict(dm).tolist()
-    return {"modelo": {"vertex": STATE["registry"]["name"], "versao": STATE["registry"]["version_id"]},
-            "predicoes": [{"season": s, f"predicted_{STATE['label_col']}": round(p, 4)}
-                          for s, p in zip(seasons, preds)]}
+    return {
+        "modelo": {"vertex": STATE["registry"]["name"], "versao": STATE["registry"]["version_id"]},
+        "predicoes": [
+            {
+                "season": s,
+                "score": round(p, 4),
+                f"predicted_{STATE['label_col']}": round(p, 4),
+            }
+            for s, p in zip(seasons, preds)
+        ],
+    }
