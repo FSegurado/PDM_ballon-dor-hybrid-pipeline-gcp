@@ -6,16 +6,18 @@
 -- corte de 900 min). 2025-26 entra como inferência (has_target = 0): o modelo segue treinado
 -- só no histórico.
 --
--- Rodar com:  bq query --use_legacy_sql=false < sql/05_batch_2526.sql
+-- Rodar com:  source infra/00_config.sh && run_sql sql/05_batch_2526.sql
+--   (usa o projeto ativo e troca gs://futdados/ pelo DATA_BUCKET; com o bucket padrão,
+--    bq query --use_legacy_sql=false < sql/05_batch_2526.sql também funciona)
 -- =====================================================================================
 
 -- 1) Bronze: cópia fiel do CSV, tudo como texto
-LOAD DATA OVERWRITE `trabalho-pdm-joao-fut.bronze.players_stats_2526_raw` (`league` STRING, `season` STRING, `team` STRING, `player` STRING, `nation` STRING, `pos` STRING, `age` STRING, `born` STRING, `Playing Time_MP` STRING, `Playing Time_Starts` STRING, `Playing Time_Min` STRING, `Playing Time_90s` STRING, `Performance_Gls` STRING, `Performance_Ast` STRING, `Performance_G+A` STRING, `Performance_G-PK` STRING, `Performance_PK` STRING, `Performance_PKatt` STRING, `Performance_CrdY` STRING, `Performance_CrdR` STRING, `Per 90 Minutes_Gls` STRING, `Per 90 Minutes_Ast` STRING, `Per 90 Minutes_G+A` STRING, `Per 90 Minutes_G-PK` STRING, `Per 90 Minutes_G+A-PK` STRING)
+LOAD DATA OVERWRITE `bronze.players_stats_2526_raw` (`league` STRING, `season` STRING, `team` STRING, `player` STRING, `nation` STRING, `pos` STRING, `age` STRING, `born` STRING, `Playing Time_MP` STRING, `Playing Time_Starts` STRING, `Playing Time_Min` STRING, `Playing Time_90s` STRING, `Performance_Gls` STRING, `Performance_Ast` STRING, `Performance_G+A` STRING, `Performance_G-PK` STRING, `Performance_PK` STRING, `Performance_PKatt` STRING, `Performance_CrdY` STRING, `Performance_CrdR` STRING, `Per 90 Minutes_Gls` STRING, `Per 90 Minutes_Ast` STRING, `Per 90 Minutes_G+A` STRING, `Per 90 Minutes_G-PK` STRING, `Per 90 Minutes_G+A-PK` STRING)
 FROM FILES (format = 'CSV', field_delimiter = ';', skip_leading_rows = 1,
             uris = ['gs://futdados/bronze/players_stats_2526.csv']);
 
 -- 2) Bronze: resultado real do Ballon d'Or 2026 (30 indicados em 08/09/2026, ranking final de 26/10/2026)
-CREATE OR REPLACE TABLE `trabalho-pdm-joao-fut.bronze.ballon_dor_2026_raw`
+CREATE OR REPLACE TABLE `bronze.ballon_dor_2026_raw`
 OPTIONS (description = 'Ballon d Or 2026: 30 indicados (France Football, 08/09/2026) e ranking final da cerimonia de 26/10/2026. Fonte: imprensa esportiva; 29o lugar empatado.')
 AS SELECT * FROM UNNEST([STRUCT<year INT64, rank INT64, player STRING, club STRING>
   (2026, 1, 'Harry Kane', 'Bayern Munich'),
@@ -50,11 +52,11 @@ AS SELECT * FROM UNNEST([STRUCT<year INT64, rank INT64, player STRING, club STRI
   (2026, 29, 'William Saliba', 'Arsenal')]);
 
 -- 3) Silver: backup da tabela do T1 antes de acrescentar 2025-26 (só cria uma vez)
-CREATE TABLE IF NOT EXISTS `trabalho-pdm-joao-fut.silver.player_season_t1_backup` COPY `trabalho-pdm-joao-fut.silver.player_season`;
+CREATE TABLE IF NOT EXISTS `silver.player_season_t1_backup` COPY `silver.player_season`;
 
 -- 4) Silver 2025-26
-DELETE FROM `trabalho-pdm-joao-fut.silver.player_season` WHERE season = 2526;
-INSERT INTO `trabalho-pdm-joao-fut.silver.player_season`
+DELETE FROM `silver.player_season` WHERE season = 2526;
+INSERT INTO `silver.player_season`
   (season, season_label, award_year, league, player_key, player, player_norm, nation, pos_raw, pos_primary, is_gk,
    age, born_year, club_main, n_clubs, team_ppm, team_rank_proxy, is_league_champion_proxy, is_ucl_spot_proxy,
    is_europe_spot_proxy, team_ppm_on_pitch, mp, starts, minutes, nineties, goals_per90, assists_per90, npg_per90, ga_per90,
@@ -78,7 +80,7 @@ WITH tipado AS (            -- passo 1: seleção e tipagem
     SAFE_CAST(NULLIF(REGEXP_REPLACE(REPLACE(TRIM(`Performance_PKatt`), ',', '.'), r'[^0-9.\-]', ''), '') AS FLOAT64) AS pk_att,
     SAFE_CAST(NULLIF(REGEXP_REPLACE(REPLACE(TRIM(`Performance_CrdY`), ',', '.'), r'[^0-9.\-]', ''), '') AS FLOAT64) AS cards_y,
     SAFE_CAST(NULLIF(REGEXP_REPLACE(REPLACE(TRIM(`Performance_CrdR`), ',', '.'), r'[^0-9.\-]', ''), '') AS FLOAT64) AS cards_r
-  FROM `trabalho-pdm-joao-fut.bronze.players_stats_2526_raw`
+  FROM `bronze.players_stats_2526_raw`
   WHERE TRIM(league) IN ('ENG-Premier League', 'ESP-La Liga', 'ITA-Serie A', 'GER-Bundesliga', 'FRA-Ligue 1')
 ),
 chaveado AS (               -- passo 4: chave jogador|nascimento (mesma do T1)

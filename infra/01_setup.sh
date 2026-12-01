@@ -34,12 +34,12 @@ for role in roles/dataflow.worker roles/pubsub.subscriber roles/pubsub.viewer \
 done
 
 echo "== 5/6 Tabelas e views do streaming no BigQuery"
-bq --location "${BQ_LOCATION}" --project_id "${PROJECT_ID}" query --use_legacy_sql=false < sql/01_tables.sql
-bq --location "${BQ_LOCATION}" --project_id "${PROJECT_ID}" query --use_legacy_sql=false < sql/02_views.sql
+run_sql sql/01_tables.sql
+run_sql sql/02_views.sql
 
 echo "== 6/6 View híbrida batch + streaming"
 if bq --project_id "${PROJECT_ID}" show silver.player_season >/dev/null 2>&1; then
-  bq --location "${BQ_LOCATION}" --project_id "${PROJECT_ID}" query --use_legacy_sql=false < sql/04_hybrid_view.sql
+  run_sql sql/04_hybrid_view.sql
 else
   echo "   silver.player_season (Silver batch do T1) ainda não existe neste projeto."
   echo "   Rode os notebooks do T1 e depois: bq query --use_legacy_sql=false < sql/04_hybrid_view.sql"
