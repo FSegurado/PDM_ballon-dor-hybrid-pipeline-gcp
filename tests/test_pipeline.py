@@ -5,8 +5,8 @@ import apache_beam as beam
 from apache_beam.testing.test_pipeline import TestPipeline
 from apache_beam.testing.util import assert_that, equal_to
 
-from pipeline.streaming_pipeline import (ERRORS_TAG, Deduplicate, ParseEvent, build, parse_args,
-                                         to_message)
+from pipeline.streaming_pipeline import (ERRORS_TAG, Deduplicate, ParseEvent, build,
+                                         failed_insert_to_error, parse_args, to_message)
 
 
 def mensagem(player, gols="7.0", msg_id="m", coleta="2026-10-20"):
@@ -63,3 +63,11 @@ def test_mesmo_snapshot_enviado_2_vezes_gera_0_linhas_novas(tmp_path):
                                     + snapshot("d3", "2026-10-27", gols_lamine="8.0"))  # Lamine marcou
     assert sorted(r["message_id"] for r in silver) == ["d1-lamine", "d1-raphinha", "d3-lamine"]
     assert contadores["silver/sem_mudanca"] == 3 and contadores["silver/mudancas_emitidas"] == 3
+
+
+def test_linha_recusada_pelo_bigquery_vai_para_o_dead_letter():
+    tabela, linha = "p:silver.player_stats_stream", {"message_id": "m1", "player": "Lamine Yamal"}
+    erro = failed_insert_to_error((tabela, linha, [{"reason": "invalid"}]))
+    assert (erro["error_stage"], erro["message_id"]) == ("bigquery", "m1")
+    assert json.loads(erro["raw_data"]) == linha and "invalid" in erro["error_message"]
+    assert failed_insert_to_error((tabela, linha))["message_id"] == "m1"  # formato sem os erros
