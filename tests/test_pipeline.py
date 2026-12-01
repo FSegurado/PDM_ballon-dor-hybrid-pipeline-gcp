@@ -1,7 +1,8 @@
-"""Testa o grafo do Beam (etapas 1 a 4 e o dead-letter) com o DirectRunner, sem GCP."""
+"""Testa o grafo do Beam (etapas 1 a 5 e o dead-letter) com o DirectRunner, sem GCP."""
 import json
 
 import apache_beam as beam
+import pytest
 from apache_beam.testing.test_pipeline import TestPipeline
 from apache_beam.testing.util import assert_that, equal_to
 
@@ -63,6 +64,14 @@ def test_mesmo_snapshot_enviado_2_vezes_gera_0_linhas_novas(tmp_path):
                                     + snapshot("d3", "2026-10-27", gols_lamine="8.0"))  # Lamine marcou
     assert sorted(r["message_id"] for r in silver) == ["d1-lamine", "d1-raphinha", "d3-lamine"]
     assert contadores["silver/sem_mudanca"] == 3 and contadores["silver/mudancas_emitidas"] == 3
+    # passo 5 ligado: toda linha sai com as 6 colunas do contrato C1 (sem --api_url: sem_api)
+    c1 = {"entity_key", "content_key", "predicted_score", "model_version", "scored_at", "score_status"}
+    assert all(c1 <= r.keys() and r["score_status"] == "sem_api" for r in silver)
+
+
+def test_dataflow_sem_api_url_e_recusado():
+    with pytest.raises(SystemExit):
+        parse_args(["--subscription", "x"])
 
 
 def test_linha_recusada_pelo_bigquery_vai_para_o_dead_letter():
