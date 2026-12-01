@@ -5,6 +5,7 @@ setuptools.setup(
     name="ballon-common",
     version="1.0.0",
     description="Regras compartilhadas do preditor Ballon d'Or (Trabalho 2)",
-    packages=setuptools.find_packages(include=["ballon_common", "ballon_common.*"]),
+    # pipeline: os workers importam o pipeline.scoring (passo 5) ao desserializar o ScoreWithApi
+    packages=setuptools.find_packages(include=["ballon_common", "ballon_common.*", "pipeline"]),
     install_requires=[],  # só biblioteca padrão; o Beam já vem na imagem do Dataflow
 )

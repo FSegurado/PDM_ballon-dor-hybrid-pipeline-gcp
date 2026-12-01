@@ -61,12 +61,14 @@ def test_evento_valido():
     assert row["age"] == 27.0 and row["season_label"] == "2026-27"
 
 
-def test_replay_gera_mesma_chave_de_dedup():
+def test_chaves_de_dedup_ignoram_a_data_da_coleta():
     a = parse_event(evento())
-    b = parse_event(evento().replace('"e1"', '"outro-id"'))
-    assert a["record_key"] == b["record_key"]
-    c = parse_event(evento(**{"Performance_Gls": "8.0"}))  # dado mudou: não é duplicata
-    assert c["record_key"] != a["record_key"]
+    b = parse_event(evento().replace('"e1"', '"outro-id"').replace("2026-10-20", "2026-10-27"))
+    assert (a["entity_key"], a["content_key"]) == (b["entity_key"], b["content_key"])
+    c = parse_event(evento(**{"Performance_Gls": "8.0"}))  # dado mudou: mesma entidade, conteúdo novo
+    assert c["entity_key"] == a["entity_key"] and c["content_key"] != a["content_key"]
+    d = parse_event(evento(player="Vinícius Júnior", born_="2000.0"))  # outro jogador, mesmos números
+    assert d["content_key"] != a["content_key"]
 
 
 @pytest.mark.parametrize("dados, etapa", [

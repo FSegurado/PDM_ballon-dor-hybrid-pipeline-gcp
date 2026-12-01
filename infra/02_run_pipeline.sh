@@ -8,12 +8,18 @@ source infra/00_config.sh
 
 use_venv
 
+# passo 5 do pipeline: a API do Cloud Run que pontua cada evento (publicada pelo infra/05)
+API_URL="$(gcloud run services describe ballon-dor-api --region "${REGION}" --project "${PROJECT_ID}" \
+  --format 'value(status.url)')"
+[[ -n "${API_URL}" ]] || { echo "ERRO: serviço ballon-dor-api sem URL. Publique a API (infra/05)." >&2; exit 1; }
+
 python3 pipeline/streaming_pipeline.py \
   --runner DataflowRunner \
   --project "${PROJECT_ID}" \
   --region "${REGION}" \
   --job_name "${JOB_NAME}" \
   --subscription "${SUBSCRIPTION}" \
+  --api_url "${API_URL}" \
   --temp_location "${BUCKET}/temp" \
   --staging_location "${BUCKET}/staging" \
   --service_account_email "${SA_EMAIL}" \
