@@ -7,3 +7,7 @@ mensagens*.jsonl
 *.csv
 # pasta temporária criada pelo soccerdata/seleniumbase ao rodar o crawler
 downloaded_files/
+# plano, auditoria e feedback do grupo: uso local, fora do GitHub
+Action_Plan/
+# grafo gerado pelo understand-anything (local)
+.ua/
