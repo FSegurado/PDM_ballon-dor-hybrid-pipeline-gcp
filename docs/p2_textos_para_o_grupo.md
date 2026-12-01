@@ -33,8 +33,8 @@ gcloud run deploy ballon-dor-api \
 **Testar a revisão `teste` com `curl` autenticado:**
 
 ```bash
-TEST_URL="$(gcloud run services describe ballon-dor-api --region us-central1 \
-  --format 'value(status.traffic[?tag==`teste`].url)')"
+TEST_URL="$(gcloud run services describe ballon-dor-api --region us-central1 --format json \
+  | python3 -c "import json,sys; s=json.load(sys.stdin); print(next(t['url'] for t in s['status']['traffic'] if t.get('tag')=='teste'))")"
 TOKEN="$(gcloud auth print-identity-token)"
 
 # 1) Saúde (tem que responder {"status":"ok"})
