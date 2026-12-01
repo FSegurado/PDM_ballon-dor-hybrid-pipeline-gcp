@@ -1,5 +1,7 @@
 # Preditor Ballon d'Or · Trabalho 2: arquitetura híbrida Batch + Streaming no GCP
 
+> **Aviso temporário para o grupo (apagar antes da tag `v-final`):** a Pessoa 3 copia para este README, e a Pessoa 4 para o `roteiro_demo_streaming.md`, os textos que estão em [`docs/p1_textos_para_o_grupo.md`](docs/p1_textos_para_o_grupo.md): o F2 e a nova deduplicação para o README, e como ligar e desligar o Dataflow para o roteiro. Leiam também os avisos de cada pessoa no fim desse arquivo.
+
 Evolução do Trabalho 1 (pipeline batch Medallion no BigQuery) para uma arquitetura híbrida. As temporadas encerradas continuam entrando por **batch**. A temporada em andamento (2026-27) entra por **streaming** (Pub/Sub → Dataflow → BigQuery). O modelo do BigQuery ML é registrado no **Vertex AI** e servido por uma **API REST no Cloud Run**.
 
 | | |
