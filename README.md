@@ -130,8 +130,8 @@ flowchart LR
    └──► Airflow DAG saude_servicos (*/15 min, em paralelo, alerta por e-mail)
           ├─ api_health      (GET /health com token OIDC)
           ├─ job_producer    (última execução de producer-fbref sem falha)
-          ├─ dataflow        (aviso no log se desligado fora da demo)
-          └─ qualidade_dados (BigQueryCheckOperator em gold.qualidade_streaming)
+          ├─ dataflow        (job ballon-dor-streaming rodando? desligado = pula a qualidade)
+          └─ qualidade_dados (BigQueryCheckOperator em gold.qualidade_streaming; só com o Dataflow ligado)
 ```
 
 ### Papel de cada componente
@@ -264,7 +264,7 @@ gcloud compute ssh airflow --tunnel-through-iap -- -L 8080:localhost:8080
 
 Depois abra `http://localhost:8080` no navegador. Na interface do Airflow:
 - **Trigger `ingestao_e_gold`**: verifica se o `generation` do CSV no GCS mudou (`snapshot_novo`), executa o job `producer-fbref`, aguarda o Dataflow esvaziar a fila, roda `CALL gold.sp_ranking_parcial_2027()` e atualiza `ultimo_snapshot`.
-- **Grid `saude_servicos`**: roda a cada 15 min verificando `api_health`, `job_producer`, `dataflow` (apenas aviso fora da demo) e `qualidade_dados` (`gold.qualidade_streaming`).
+- **Grid `saude_servicos`**: roda a cada 15 min verificando `api_health`, `job_producer`, `dataflow` e `qualidade_dados` (`gold.qualidade_streaming`). Com o Dataflow desligado (fora da demo), a `qualidade_dados` fica **skipped** (rosa), e não manda alerta.
 
 ### 6.5 Ligar o Dataflow para testes ou demonstração
 
