@@ -76,7 +76,7 @@ chmod 644 /etc/airflow/airflow.env
 install -d -o airflow -g airflow "${AF}/home"
 
 # comando do Airflow com o mesmo ambiente do serviço
-af() { sudo -u airflow bash -c "set -a; source /etc/airflow/airflow.env; set +a; exec ${VENV}/bin/airflow \"\$@\"" _ "$@"; }
+af() { sudo -u airflow bash -c "set -a; source /etc/airflow/airflow.env; set +a; export PATH=${VENV}/bin:\$PATH; exec ${VENV}/bin/airflow \"\$@\"" _ "$@"; }
 
 af db migrate >/dev/null
 af variables set project_id "${PROJECT_ID}" >/dev/null
@@ -95,6 +95,8 @@ Wants=network-online.target
 [Service]
 User=airflow
 WorkingDirectory=${AF}
+# o standalone chama `airflow` pelo PATH para subir scheduler, webserver e triggerer
+Environment=PATH=${VENV}/bin:/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=/etc/airflow/airflow.env
 EnvironmentFile=-/etc/airflow/smtp.env
 ExecStart=${VENV}/bin/airflow standalone

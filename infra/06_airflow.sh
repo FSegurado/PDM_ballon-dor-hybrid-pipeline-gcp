@@ -108,7 +108,9 @@ gcloud compute routers nats describe "${NAT}" --router "${ROUTER}" --region "${R
 
 echo "== 4/6 VM ${VM} (e2-medium, sem IP público, disco de 30 GB)"
 if gcloud compute instances describe "${VM}" --zone "${ZONE}" --project "${PROJECT_ID}" >/dev/null 2>&1; then
-  echo "   a VM ${VM} já existe (nada alterado)"
+  echo "   a VM ${VM} já existe: só atualizo o script de instalação e os metadados (REPO_BRANCH, e-mails)"
+  gcloud compute instances add-metadata "${VM}" --zone "${ZONE}" --project "${PROJECT_ID}"     --metadata "^|^repo-branch=${REPO_BRANCH}" --metadata-from-file startup-script=infra/06_airflow_vm_setup.sh
+  echo "   para aplicar agora: bash infra/06_airflow.sh af version  (ou: gcloud compute ssh ... --command 'sudo google_metadata_script_runner startup')"
 else
   gcloud compute instances create "${VM}" --project "${PROJECT_ID}" --zone "${ZONE}" \
     --machine-type e2-medium --no-address --network default --tags airflow \
