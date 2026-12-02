@@ -54,6 +54,13 @@ def test_ingestao_e_gold_usa_job_e_call_corretos(dagbag):
     assert "trabalho-pdm" not in sql and "futdados" not in sql
 
 
+def test_teste_alerta_falha_de_proposito(dagbag):
+    dag = dagbag.dags["teste_alerta"]
+    assert dag.schedule_interval is None  # só roda por Trigger manual
+    with pytest.raises(RuntimeError, match="de propósito"):
+        dag.get_task("falha_de_proposito").python_callable()
+
+
 def test_todos_os_dags_usam_o_default_args_da_comum(dagbag):  # contrato C9
     assert dagbag.dags
     for dag_id, dag in dagbag.dags.items():
