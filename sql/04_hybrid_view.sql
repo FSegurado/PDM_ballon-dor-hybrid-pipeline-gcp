@@ -24,7 +24,6 @@ SELECT
   minutes, age, team_ppm, team_ppm_on_pitch, is_gk,
   has_target, bd_rank, bd_points, ballon_dor_score, is_ballon_dor_ranked, is_top10, is_winner
 FROM silver.player_season
-WHERE season NOT IN (SELECT DISTINCT season FROM silver.player_stats_stream)
 UNION ALL
 SELECT
   'streaming' AS origem,
@@ -36,4 +35,5 @@ SELECT
   tkl_per90, int_per90, clr_per90, blocks_per90, recov_per90, aerial_won_pct,
   minutes, age, team_ppm, team_ppm_on_pitch, is_gk,
   has_target, bd_rank, bd_points, ballon_dor_score, is_ballon_dor_ranked, is_top10, is_winner
-FROM silver.player_season_stream;
+FROM silver.player_season_stream
+WHERE season NOT IN (SELECT DISTINCT season FROM silver.player_season);

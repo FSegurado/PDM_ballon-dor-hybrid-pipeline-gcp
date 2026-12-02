@@ -1,20 +1,19 @@
 -- =====================================================================================
 -- Trabalho 2 · Batch 2025-26 (temporada encerrada): Bronze + Silver
 --
--- Antes: gcloud storage cp players_stats_2526.csv gs://futdados/bronze/   (CSV do crawler, separador ;)
+-- Antes: gcloud storage cp players_stats_2526.csv gs://${DATA_BUCKET}/bronze/   (CSV do crawler, separador ;)
 -- Aplica as regras da Silver do T1 / ballon_common (tipagem, nomes, transferências, por 90,
 -- corte de 900 min). 2025-26 entra como inferência (has_target = 0): o modelo segue treinado
 -- só no histórico.
 --
 -- Rodar com:  source infra/00_config.sh && run_sql sql/05_batch_2526.sql
---   (usa o projeto ativo e troca gs://futdados/ pelo DATA_BUCKET; com o bucket padrão,
---    bq query --use_legacy_sql=false < sql/05_batch_2526.sql também funciona)
+--   (usa o projeto ativo e substitui ${DATA_BUCKET} pelo DATA_BUCKET configurado)
 -- =====================================================================================
 
 -- 1) Bronze: cópia fiel do CSV, tudo como texto
 LOAD DATA OVERWRITE `bronze.players_stats_2526_raw` (`league` STRING, `season` STRING, `team` STRING, `player` STRING, `nation` STRING, `pos` STRING, `age` STRING, `born` STRING, `Playing Time_MP` STRING, `Playing Time_Starts` STRING, `Playing Time_Min` STRING, `Playing Time_90s` STRING, `Performance_Gls` STRING, `Performance_Ast` STRING, `Performance_G+A` STRING, `Performance_G-PK` STRING, `Performance_PK` STRING, `Performance_PKatt` STRING, `Performance_CrdY` STRING, `Performance_CrdR` STRING, `Per 90 Minutes_Gls` STRING, `Per 90 Minutes_Ast` STRING, `Per 90 Minutes_G+A` STRING, `Per 90 Minutes_G-PK` STRING, `Per 90 Minutes_G+A-PK` STRING)
 FROM FILES (format = 'CSV', field_delimiter = ';', skip_leading_rows = 1,
-            uris = ['gs://futdados/bronze/players_stats_2526.csv']);
+            uris = ['gs://${DATA_BUCKET}/bronze/players_stats_2526.csv']);
 
 -- 2) Bronze: resultado real do Ballon d'Or 2026 (30 indicados em 08/09/2026, ranking final de 26/10/2026)
 CREATE OR REPLACE TABLE `bronze.ballon_dor_2026_raw`
@@ -54,7 +53,9 @@ AS SELECT * FROM UNNEST([STRUCT<year INT64, rank INT64, player STRING, club STRI
 -- 3) Silver: backup da tabela do T1 antes de acrescentar 2025-26 (só cria uma vez)
 CREATE TABLE IF NOT EXISTS `silver.player_season_t1_backup` COPY `silver.player_season`;
 
--- 4) Silver 2025-26
+-- 4) Silver 2025-26 (em transação para reprocessamento seguro pelo orquestrador)
+BEGIN TRANSACTION;
+
 DELETE FROM `silver.player_season` WHERE season = 2526;
 INSERT INTO `silver.player_season`
   (season, season_label, award_year, league, player_key, player, player_norm, nation, pos_raw, pos_primary, is_gk,
@@ -109,3 +110,5 @@ SELECT
   'crawler_2526', TRIM(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(NORMALIZE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LOWER(p.player), 'ø', 'o'), 'ð', 'd'), 'ł', 'l'), 'đ', 'd'), 'æ', 'ae'), 'ß', 'ss'), 'ı', 'i'), NFKD), r'\p{M}', ''), r'[^a-z\s]', ' '), r'\s+', ' ')), TRIM(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(NORMALIZE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LOWER(p.team), 'ø', 'o'), 'ð', 'd'), 'ł', 'l'), 'đ', 'd'), 'æ', 'ae'), 'ß', 'ss'), 'ı', 'i'), NFKD), r'\p{M}', ''), r'[^a-z\s]', ' '), r'\s+', ' '))
 FROM consolidado
 WHERE minutes >= 900;                          -- passo 6: corte de 900 minutos do T1
+
+COMMIT TRANSACTION;

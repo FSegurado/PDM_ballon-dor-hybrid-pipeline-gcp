@@ -21,10 +21,10 @@ export JOB_NAME="ballon-dor-streaming"
 
 echo "projeto=${PROJECT_ID} região=${REGION} bigquery=${BQ_LOCATION} bucket=gs://${DATA_BUCKET}"
 
-# Roda um arquivo do sql/ no projeto ativo. Os arquivos citam o bucket padrão (gs://futdados/);
-# aqui ele vira o DATA_BUCKET, porque o BigQuery só aceita caminho gs:// escrito por extenso.
+# Roda um arquivo do sql/ no projeto ativo. Os arquivos usam o marcador gs://${DATA_BUCKET}/;
+# aqui ele é substituído pelo DATA_BUCKET configurado antes de enviar ao BigQuery.
 run_sql() {
-  sed "s#gs://futdados/#gs://${DATA_BUCKET}/#g" "$1" \
+  sed "s#\${DATA_BUCKET}#${DATA_BUCKET}#g" "$1" \
     | bq --location "${BQ_LOCATION}" --project_id "${PROJECT_ID}" query --use_legacy_sql=false
 }
 

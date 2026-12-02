@@ -1,8 +1,8 @@
 -- =====================================================================================
 -- Trabalho 2 · Gold híbrida (batch + streaming) e ranking parcial 2027
 --
--- Cria a procedure gold.sp_ranking_parcial_2027, que roda todo dia às 07:30 (scheduled query
--- gold-hibrida-diaria, criada por infra/05_deploy_partes_3_4.sh) e também sob comando:
+-- Cria a procedure gold.sp_ranking_parcial_2027, disparada pelo DAG ingestao_e_gold do Airflow
+-- e também sob comando:
 --   a) refaz gold.player_season_features com a MESMA query do T1, lendo silver.player_season_hybrid
 --      (z-score por temporada: as linhas históricas ficam idênticas e o modelo não precisa ser retreinado);
 --   b) gera gold.ranking_parcial_2027 com ML.PREDICT sobre a temporada em andamento (streaming);
@@ -10,8 +10,7 @@
 -- Para atualizar na hora, depois de novos dados no streaming:  CALL `gold.sp_ranking_parcial_2027`();
 --
 -- Rodar com:  source infra/00_config.sh && run_sql sql/06_gold_hibrida.sql
---   (usa o projeto ativo e troca gs://futdados/ pelo DATA_BUCKET; com o bucket padrão,
---    bq query --use_legacy_sql=false < sql/06_gold_hibrida.sql também funciona)
+--   (usa o projeto ativo e substitui ${DATA_BUCKET} pelo DATA_BUCKET configurado)
 -- =====================================================================================
 
 -- 1) backup da Gold do T1 (só cria uma vez)
@@ -102,7 +101,7 @@ BEGIN
 
   -- 2c) pré-processamento da API: média e desvio por temporada desta Gold (mesmo z-score).
   --     Exportado a cada CALL para a API não ficar com as estatísticas da 2026-27 de dias atrás.
-  EXPORT DATA OPTIONS (uri = 'gs://futdados/models/ballon_dor_btree/v1/preprocessing/feature_stats_*.json', format = 'JSON', overwrite = true) AS
+  EXPORT DATA OPTIONS (uri = 'gs://${DATA_BUCKET}/models/ballon_dor_btree/v1/preprocessing/feature_stats_*.json', format = 'JSON', overwrite = true) AS
   SELECT season, s.feature, s.mean, s.std
   FROM (
     SELECT season, [
@@ -143,7 +142,7 @@ BEGIN
 
   -- 2d) amostra de referência para o api/validate.py: entrada crua + score do ML.PREDICT
   --     (15 jogadores por temporada), exportada junto para bater com as estatísticas acima
-  EXPORT DATA OPTIONS (uri = 'gs://futdados/models/ballon_dor_btree/v1/preprocessing/reference_*.json', format = 'JSON', overwrite = true) AS
+  EXPORT DATA OPTIONS (uri = 'gs://${DATA_BUCKET}/models/ballon_dor_btree/v1/preprocessing/reference_*.json', format = 'JSON', overwrite = true) AS
   SELECT * EXCEPT (goals_per90_z, npg_per90_z, xg_per90_z, npxg_per90_z, shots_per90_z, sot_per90_z, sot_pct_z, g_minus_xg_z, assists_per90_z, xag_per90_z, sca_per90_z, gca_per90_z, kp_per90_z, ga_per90_z, xg_xag_per90_z, pass_cmp_pct_z, prgc_per90_z, prgp_per90_z, prgr_per90_z, take_on_succ_pct_z, touches_att_pen_per90_z, tkl_per90_z, int_per90_z, clr_per90_z, blocks_per90_z, recov_per90_z, aerial_won_pct_z, minutes_z, age_z, team_ppm_z, team_ppm_on_pitch_z)
   FROM ML.PREDICT(MODEL `gold.model_btree_ballon_dor`,
     (SELECT goals_per90_z, npg_per90_z, xg_per90_z, npxg_per90_z, shots_per90_z, sot_per90_z, sot_pct_z, g_minus_xg_z, assists_per90_z, xag_per90_z, sca_per90_z, gca_per90_z, kp_per90_z, ga_per90_z, xg_xag_per90_z, pass_cmp_pct_z, prgc_per90_z, prgp_per90_z, prgr_per90_z, take_on_succ_pct_z, touches_att_pen_per90_z, tkl_per90_z, int_per90_z, clr_per90_z, blocks_per90_z, recov_per90_z, aerial_won_pct_z, minutes_z, age_z, team_ppm_z, team_ppm_on_pitch_z, is_league_champion_proxy, is_ucl_spot_proxy, is_europe_spot_proxy, is_gk, pos_primary, league, season, player, club_main, goals_per90, npg_per90, xg_per90, npxg_per90, shots_per90, sot_per90, sot_pct, g_minus_xg, assists_per90, xag_per90, sca_per90, gca_per90, kp_per90, ga_per90, xg_xag_per90, pass_cmp_pct, prgc_per90, prgp_per90, prgr_per90, take_on_succ_pct, touches_att_pen_per90, tkl_per90, int_per90, clr_per90, blocks_per90, recov_per90, aerial_won_pct, minutes, age, team_ppm, team_ppm_on_pitch

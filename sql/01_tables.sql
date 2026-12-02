@@ -68,9 +68,15 @@ CREATE TABLE IF NOT EXISTS silver.player_stats_stream (
   pk_att          FLOAT64,
   cards_y         FLOAT64,
   cards_r         FLOAT64,
-  business_key    STRING OPTIONS (description = 'Hash de jogador + clube + temporada + coleta'),
-  record_key      STRING OPTIONS (description = 'business_key + conteúdo: usado na deduplicação')
+  business_key    STRING OPTIONS (description = 'Legado: substituído por entity_key/content_key (F1)'),
+  record_key      STRING OPTIONS (description = 'Legado: substituído por entity_key/content_key (F1)'),
+  entity_key      STRING OPTIONS (description = 'Hash de temporada + liga + clube + player_key (F1)'),
+  content_key     STRING OPTIONS (description = 'Hash de entity_key + estatísticas + idade, sem coleta (F1)'),
+  predicted_score FLOAT64 OPTIONS (description = 'Score Ballon d Or previsto pela API no Cloud Run (E2/E3)'),
+  model_version   STRING OPTIONS (description = 'Versão do modelo no Vertex AI que gerou o score'),
+  scored_at       TIMESTAMP OPTIONS (description = 'Momento em que a inferência foi anexada ao evento'),
+  score_status    STRING OPTIONS (description = 'ok | erro_api | sem_api')
 )
 PARTITION BY DATE(ingest_ts)
 CLUSTER BY league, player_key
-OPTIONS (description = 'Silver de streaming: eventos tipados, com nomes padronizados e sem duplicatas');
+OPTIONS (description = 'Silver de streaming: eventos tipados, deduplicados por mudança e enriquecidos com inferência');
