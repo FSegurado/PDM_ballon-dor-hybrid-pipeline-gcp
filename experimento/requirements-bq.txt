@@ -1,0 +1,4 @@
+# preparar_bq.py: XGBoost 3.1 é a versão que o BigQuery ML carrega; com ela, use pandas 2
+xgboost==3.1.0
+pandas>=2.0,<3
+numpy
