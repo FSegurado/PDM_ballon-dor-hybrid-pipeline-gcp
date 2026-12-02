@@ -65,6 +65,18 @@ gcloud run jobs deploy "${JOB_NAME_RUN}" --region "${REGION}" --image "${JOB_IMA
   --service-account "${SA_JOB}" --task-timeout 3600 --max-retries 1 --memory 1Gi \
   --set-env-vars "GOOGLE_CLOUD_PROJECT=${PROJECT_ID},CACHE_BUCKET=${DATA_BUCKET},CACHE_PREFIX=cache/,SEASON=2627,TOPIC=${TOPIC},DELAY=0.5"
 
+# F3: o disparo agora é só do Airflow. Apaga os agendamentos das versões antigas, se ainda existirem,
+# para o job e o CALL da Gold não rodarem duas vezes.
+gcloud scheduler jobs delete producer-fbref-diario --location "${REGION}" --project "${PROJECT_ID}" --quiet \
+  >/dev/null 2>&1 && echo "   Cloud Scheduler producer-fbref-diario apagado" || true
+GOLD_CFG="$(bq ls --transfer_config --transfer_location "${BQ_LOCATION}" --project_id "${PROJECT_ID}" \
+  --format json 2>/dev/null | python3 -c 'import json, sys
+print(next((c["name"] for c in json.load(sys.stdin) if c.get("displayName") == "gold-hibrida-diaria"), ""))' \
+  2>/dev/null || true)"
+if [[ -n "${GOLD_CFG}" ]]; then
+  bq rm -f --transfer_config "${GOLD_CFG}" && echo "   scheduled query gold-hibrida-diaria apagada"
+fi
+
 echo "== 6/6 API REST privada (Cloud Run)"
 gcloud run deploy "${API_NAME}" --region "${REGION}" --image "${API_IMAGE}" \
   --service-account "${SA_API}" --no-allow-unauthenticated --memory 1Gi --min-instances 0 --max-instances 2 \
