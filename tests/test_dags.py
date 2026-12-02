@@ -32,8 +32,7 @@ def test_dagbag_carrega_sem_erro_de_import(dagbag):
 
 
 def test_ingestao_e_gold_estrutura(dagbag):
-    dag = dagbag.get_dag("ingestao_e_gold")
-    assert dag is not None
+    dag = dagbag.dags["ingestao_e_gold"]  # get_dag consultaria o banco do Airflow
     assert str(dag.schedule_interval) == "*/15 * * * *"
     assert dag.catchup is False
     assert dag.max_active_runs == 1
@@ -43,7 +42,7 @@ def test_ingestao_e_gold_estrutura(dagbag):
 
 
 def test_ingestao_e_gold_usa_job_e_call_corretos(dagbag):
-    dag = dagbag.get_dag("ingestao_e_gold")
+    dag = dagbag.dags["ingestao_e_gold"]
     job = dag.get_task("job_producer_fbref")
     assert job.job_name == "producer-fbref" and job.region == "us-central1"
     assert job.project_id == "{{ var.value.project_id }}"  # nada fixo no código (C7)
