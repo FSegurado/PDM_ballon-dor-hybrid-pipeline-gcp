@@ -43,11 +43,13 @@ case "${1:-criar}" in
     exit 0 ;;
   af)
     shift   # o que vem depois de `af` vai para o CLI do Airflow na VM, com o mesmo ambiente do serviço
-    ssh_vm --command "sudo -u airflow bash -c 'set -a; source /etc/airflow/airflow.env; set +a; exec /opt/airflow/.venv-airflow/bin/airflow $*'" ;;
+    ssh_vm --command "sudo -u airflow bash -c 'set -a; source /etc/airflow/airflow.env; set +a; exec /opt/airflow/.venv-airflow/bin/airflow $*'"
+    exit 0 ;;
   tunel)
     echo "Interface em http://localhost:8080 (no Cloud Shell: Visualização na Web, porta 8080). Usuário: admin."
     echo "Senha: gcloud compute ssh ... --command 'sudo cat /opt/airflow/home/standalone_admin_password.txt'"
-    ssh_vm -- -L 8080:localhost:8080 ;;
+    ssh_vm -- -L 8080:localhost:8080
+    exit 0 ;;
   smtp)
     # a senha de app do Gmail vai só para /etc/airflow/smtp.env na VM (modo 600, dono root)
     read -r -s -p "Senha de app do Gmail (não aparece na tela): " SENHA; echo
