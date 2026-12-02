@@ -27,6 +27,16 @@ def test_job_nao_duplica_colunas_ja_corretas():
     assert list(normalize_columns(df).columns) == ["player", "nation_", "pos_"]
 
 
+def test_job_exige_cache_bucket(monkeypatch):  # F4: sem bucket padrão escrito no código
+    pytest.importorskip("google.cloud.pubsub_v1")
+    pytest.importorskip("google.cloud.storage")
+    from job.run_job import main
+
+    monkeypatch.delenv("CACHE_BUCKET", raising=False)
+    with pytest.raises(SystemExit, match="CACHE_BUCKET"):
+        main()
+
+
 @pytest.fixture
 def api_state():
     pytest.importorskip("xgboost")

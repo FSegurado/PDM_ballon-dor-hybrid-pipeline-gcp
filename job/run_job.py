@@ -13,7 +13,7 @@ anti-bot do site, o que não é apropriado (nem confiável) a partir de IPs de n
 roda fora e grava o snapshot em gs://<CACHE_BUCKET>/<CACHE_PREFIX>players_stats_<SEASON>.csv.
 
 Variáveis de ambiente:
-  CACHE_BUCKET   bucket do cache (padrão: futdados)
+  CACHE_BUCKET   bucket do cache (obrigatória; o infra/05 define no deploy)
   CACHE_PREFIX   prefixo do cache (padrão: cache/)
   SEASON         temporada publicada (padrão: 2627)
   TOPIC          tópico do Pub/Sub (padrão: fbref-player-stats-stream)
@@ -58,7 +58,9 @@ def load_snapshot(bucket_name: str, blob_name: str) -> tuple[pd.DataFrame, str]:
 
 
 def main() -> None:
-    bucket = os.environ.get("CACHE_BUCKET", "futdados")
+    bucket = os.environ.get("CACHE_BUCKET")
+    if not bucket:  # sem padrão: nenhum bucket fixo no código (F4); o infra/05 define no deploy
+        raise SystemExit("[ERRO] defina a variável de ambiente CACHE_BUCKET (bucket do snapshot)")
     prefix = os.environ.get("CACHE_PREFIX", "cache/")
     season = os.environ.get("SEASON", "2627")
     topic = os.environ.get("TOPIC", "fbref-player-stats-stream")
