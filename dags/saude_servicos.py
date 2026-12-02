@@ -5,7 +5,8 @@ Roda a cada 15 minutos e verifica em paralelo:
   1. api_health:      GET /health autenticado (token OIDC) na API ballon-dor-api no Cloud Run
   2. job_producer:    última execução do Cloud Run Job producer-fbref sem falha
   3. dataflow:        verifica se ballon-dor-streaming está ativo (apenas aviso no log fora da demo, D5)
-  4. qualidade_dados: BigQueryCheckOperator na view gold.qualidade_streaming (C6)
+  4. qualidade_dados: BigQueryCheckOperator na view gold.qualidade_streaming (C6), só depois
+                      do passo 3 e só com o Dataflow ligado (desligado = skipped, sem alerta)
 
 Qualquer falha dispara alerta por e-mail via default_args de dags/comum.py (contrato C9).
 """
@@ -18,7 +19,7 @@ from datetime import datetime, timezone
 
 from airflow import DAG
 from airflow.models import Variable
-from airflow.operators.python import PythonOperator
+from airflow.operators.python import PythonOperator, ShortCircuitOperator
 from airflow.providers.google.cloud.operators.bigquery import BigQueryCheckOperator
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -99,12 +100,19 @@ def checar_job_producer() -> None:
     )
 
 
-def checar_dataflow() -> None:
-    """Verifica o status do Dataflow ballon-dor-streaming; fora da demo registra apenas aviso (D5)."""
-    from airflow.providers.google.cloud.hooks.dataflow import DataflowHook
+def checar_dataflow() -> bool:
+    """Verifica o status do Dataflow ballon-dor-streaming; fora da demo registra apenas aviso (D5).
+
+    Devolve True só com o job em JOB_STATE_RUNNING. Com False, o ShortCircuitOperator pula a
+    qualidade_dados: com o Dataflow desligado, dados_recentes ficaria falso e o DAG mandaria
+    e-mail de alerta a cada 15 min sem haver problema.
+    """
+    # cliente REST direto (o mesmo do DataflowHook.get_conn): o DataflowHook exige o provider
+    # apache-beam, que a VM não instala (infra/06_airflow_vm_setup.sh usa só [google,postgres])
+    from googleapiclient.discovery import build
 
     project_id = Variable.get("project_id")
-    service = DataflowHook().get_conn()
+    service = build("dataflow", "v1b3", cache_discovery=False)
     resp = (
         service.projects()
         .locations()
@@ -117,7 +125,8 @@ def checar_dataflow() -> None:
 
     if running:
         log.info("Dataflow %s ativo (JOB_STATE_RUNNING, id=%s).", DATAFLOW_JOB_NAME, running[0].get("id"))
-    elif jobs:
+        return True
+    if jobs:
         log.warning(
             "Dataflow %s ativo em estado intermediário: %s.",
             DATAFLOW_JOB_NAME,
@@ -128,6 +137,7 @@ def checar_dataflow() -> None:
             "Dataflow %s está desligado (nenhum job ativo). Fora da demo isso é esperado (decisão D5).",
             DATAFLOW_JOB_NAME,
         )
+    return False
 
 
 with DAG(
@@ -150,7 +160,8 @@ with DAG(
         python_callable=checar_job_producer,
     )
 
-    dataflow = PythonOperator(
+    # Dataflow desligado não é falha (D5): o ShortCircuit marca a qualidade_dados como skipped
+    dataflow = ShortCircuitOperator(
         task_id="dataflow",
         python_callable=checar_dataflow,
     )
@@ -164,3 +175,5 @@ with DAG(
         use_legacy_sql=False,
         location=BQ_LOCATION,
     )
+
+    dataflow >> qualidade_dados

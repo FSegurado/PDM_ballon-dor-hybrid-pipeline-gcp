@@ -113,3 +113,26 @@ def test_marca_snapshot_grava_a_variable(monkeypatch):
     ti.xcom_pull.return_value = "333"
     dag_mod.marca_snapshot(ti)
     set_mock.assert_called_once_with("ultimo_snapshot", "333")
+
+
+def test_saude_servicos_so_checa_qualidade_com_o_dataflow_ligado(dagbag):
+    dag = dagbag.dags["saude_servicos"]
+    assert dag.get_task("qualidade_dados").upstream_task_ids == {"dataflow"}
+    assert type(dag.get_task("dataflow")).__name__ == "ShortCircuitOperator"
+
+
+@pytest.mark.parametrize("jobs, esperado", [
+    ([{"name": "ballon-dor-streaming", "currentState": "JOB_STATE_RUNNING", "id": "1"}], True),
+    ([{"name": "ballon-dor-streaming", "currentState": "JOB_STATE_PENDING", "id": "1"}], False),
+    ([], False),  # desligado fora da demo (D5): pula a qualidade em vez de mandar alerta
+])
+def test_checar_dataflow_devolve_se_esta_rodando(monkeypatch, jobs, esperado):
+    import googleapiclient.discovery
+    import saude_servicos
+
+    build = MagicMock()
+    build.return_value.projects.return_value.locations.return_value \
+        .jobs.return_value.list.return_value.execute.return_value = {"jobs": jobs}
+    monkeypatch.setattr(googleapiclient.discovery, "build", build)
+    monkeypatch.setattr(saude_servicos.Variable, "get", MagicMock(return_value="projeto-teste"))
+    assert saude_servicos.checar_dataflow() is esperado
