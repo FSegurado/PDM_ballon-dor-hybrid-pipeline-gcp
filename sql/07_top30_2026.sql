@@ -4,8 +4,7 @@
 -- Depende de sql/05_batch_2526.sql e sql/06_gold_hibrida.sql.
 --
 -- Rodar com:  source infra/00_config.sh && run_sql sql/07_top30_2026.sql
---   (usa o projeto ativo e troca gs://futdados/ pelo DATA_BUCKET; com o bucket padrão,
---    bq query --use_legacy_sql=false < sql/07_top30_2026.sql também funciona)
+--   (usa o projeto ativo e substitui ${DATA_BUCKET} pelo DATA_BUCKET configurado)
 -- =====================================================================================
 
 -- 1) refaz a Gold híbrida (com 2025-26 no batch) e o ranking parcial 2027

@@ -65,3 +65,60 @@ FROM silver.INFORMATION_SCHEMA.COLUMNS
 WHERE table_name = 'player_season'
   AND column_name NOT IN (SELECT column_name FROM silver.INFORMATION_SCHEMA.COLUMNS
                           WHERE table_name = 'player_season_stream');
+
+-- =====================================================================================
+-- Trabalho Final · Consultas da inferência em tempo real, dedup (F1) e qualidade (C6)
+-- =====================================================================================
+
+-- 10) Top 10 em tempo real (score anexado pelo Dataflow via Cloud Run /predict)
+SELECT
+  posicao,
+  player,
+  team,
+  league,
+  pos_primary,
+  minutes,
+  goals_per90,
+  assists_per90,
+  predicted_score,
+  scored_at
+FROM gold.ranking_tempo_real
+ORDER BY posicao
+LIMIT 10;
+
+-- 11) Prova de deduplicação por mudança (F1 · esperado = 0 linhas)
+-- Restrito à partição de hoje porque cada novo job após drain inicia com estado vazio.
+SELECT
+  content_key,
+  COUNT(*) AS ocorrencias,
+  ARRAY_AGG(player LIMIT 3) AS jogadores
+FROM silver.player_stats_stream
+WHERE DATE(ingest_ts) = CURRENT_DATE()
+  AND content_key IS NOT NULL
+GROUP BY content_key
+HAVING COUNT(*) > 1;
+
+-- 12) Taxa de sucesso e erro_api da inferência no streaming (hoje)
+SELECT
+  COALESCE(score_status, 'legado') AS score_status,
+  COUNT(*) AS eventos,
+  ROUND(100 * COUNT(*) / SUM(COUNT(*)) OVER (), 2) AS percentual
+FROM silver.player_stats_stream
+WHERE DATE(ingest_ts) = CURRENT_DATE()
+GROUP BY score_status
+ORDER BY eventos DESC;
+
+-- 13) Métricas de desempenho para os slides: latência publicação -> score (p50 / p95)
+SELECT
+  COUNT(*) AS eventos_pontuados,
+  ROUND(APPROX_QUANTILES(TIMESTAMP_DIFF(scored_at, published_at, MILLISECOND) / 1000, 100)[OFFSET(50)], 2) AS latencia_p50_seg,
+  ROUND(APPROX_QUANTILES(TIMESTAMP_DIFF(scored_at, published_at, MILLISECOND) / 1000, 100)[OFFSET(95)], 2) AS latencia_p95_seg,
+  ROUND(MAX(TIMESTAMP_DIFF(scored_at, published_at, MILLISECOND) / 1000), 2) AS latencia_max_seg
+FROM silver.player_stats_stream
+WHERE DATE(ingest_ts) = CURRENT_DATE()
+  AND scored_at IS NOT NULL
+  AND published_at IS NOT NULL;
+
+-- 14) Qualidade do streaming (C6 · mesma consulta usada pelo BigQueryCheckOperator)
+SELECT sem_duplicatas, rejeitados_ok, dados_recentes
+FROM gold.qualidade_streaming;

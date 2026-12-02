@@ -1,101 +1,150 @@
-# Preditor Ballon d'Or · Trabalho 2: arquitetura híbrida Batch + Streaming no GCP
+# Preditor Ballon d'Or · Arquitetura Híbrida Batch + Streaming + ML Serving + Orquestração no GCP
 
-> **Aviso temporário para o grupo (apagar antes da tag `v-final`):** a Pessoa 3 copia para este README, e a Pessoa 4 para o `roteiro_demo_streaming.md`, os textos que estão em [`docs/p1_textos_para_o_grupo.md`](docs/p1_textos_para_o_grupo.md): o F2 e a nova deduplicação para o README, e como ligar e desligar o Dataflow para o roteiro. Leiam também os avisos de cada pessoa no fim desse arquivo.
-
-Evolução do Trabalho 1 (pipeline batch Medallion no BigQuery) para uma arquitetura híbrida. As temporadas encerradas continuam entrando por **batch**. A temporada em andamento (2026-27) entra por **streaming** (Pub/Sub → Dataflow → BigQuery). O modelo do BigQuery ML é registrado no **Vertex AI** e servido por uma **API REST no Cloud Run**.
+Evolução completa da solução de dados do Ballon d'Or em produção no Google Cloud Platform (GCP): temporadas encerradas entram por **batch** (Trabalho 1 + `2025-26`), a temporada em andamento (`2026-27`) entra por **streaming** (Pub/Sub → Dataflow) com **inferência em tempo real** via API REST no **Cloud Run** (modelo BQML registrado no **Vertex AI**), e todo o ciclo de vida (ingestão, Gold híbrida e monitoramento de saúde com alertas) é orquestrado pelo **Apache Airflow**.
 
 | | |
 |---|---|
-| **API no Cloud Run** | `https://ballon-dor-api-ybq5jz4ria-uc.a.run.app/` (veja [Chamar a API](#7-chamar-a-api)) |
-| **Projeto GCP** | `trabalho-pdm-joao-fut` · Dataflow, Cloud Run e Vertex AI em `us-central1` · BigQuery em `US` |
+| **Projeto GCP** | `trabalho-pdm-joao-fut` · Dataflow, Cloud Run, Vertex AI e VM Airflow em `us-central1` · BigQuery em `US` |
 | **Roteiro de teste/demo** | [`roteiro_demo_streaming.md`](roteiro_demo_streaming.md) |
-| `ballon_common/preprocessing.py` | Regras linha a linha da Silver do T1 (tipagem, nomes, chaves). É o **módulo comum** usado pelo Dataflow e, depois, pela API. |
-| `ballon_common/gcp.py` | `get_project_id()`: descobre o projeto GCP sozinho. Nenhum ID fixo no código. |
-| `pipeline/streaming_pipeline.py` | O job Beam. Roda no Dataflow ou localmente com um arquivo de teste. |
-| `producer/publisher.py` | Produtor da parte 1, ajustado ao CSV real do crawler (separador `;`, filtro de temporada, data da coleta). |
-| `sql/01_tables.sql` | Tabelas de streaming: bruto, tratado e dead-letter (particionadas por dia). |
-| `sql/02_views.sql` | Views da Silver de streaming (passos 2 e 6 do T1). |
-| `sql/03_demo_queries.sql` | Consultas prontas para a demo ao vivo. |
-| `sql/04_hybrid_view.sql` | View híbrida batch + streaming (precisa da Silver do T1 no projeto). |
-| `infra/*.sh` | Scripts para o Cloud Shell: setup, subir job, ligar produtor, desligar job. |
-| `tests/` | Testes das regras e do grafo do Beam (rodam sem GCP). |
-| `notebooks_t1/` | Notebooks do T1 (ingestão, Silver e Gold/treino do modelo) com o ID do projeto automático. |
+| **Contratos de integração** | [`docs/contratos.md`](docs/contratos.md) |
+| `ballon_common/preprocessing.py` | Regras da Silver do T1 (tipagem, nomes, `entity_key` e `content_key` para deduplicação por mudança). |
+| `ballon_common/gcp.py` | `get_project_id()`: descobre o projeto GCP automaticamente (sem ID fixo no código). |
+| `pipeline/streaming_pipeline.py` | Job Apache Beam no Dataflow: Bronze bruta, parse, dedup por mudança (F1), inferência HTTP no Cloud Run (`5 InferenciaCloudRun`), Silver enriquecida e dead-letter. |
+| `pipeline/scoring.py` | Passo 5 do pipeline (`build_instance` e `ScoreWithApi`): chamadas em lote ao `/predict` com token de identidade e tolerância a falhas (`erro_api`). |
+| `dags/` | DAGs do Apache Airflow (`ingestao_e_gold.py`, `saude_servicos.py` e `comum.py`). |
+| `sql/` | Scripts Medallion (`01` a `09`), enriquecimento C1, view híbrida batch-first, views em tempo real/qualidade e consultas da demo. |
+| `infra/*.sh` | Scripts para o Cloud Shell: configuração, setup, Dataflow, produtor, deploy Job/API/Vertex AI e VM do Airflow. |
+| `tests/` | Testes unitários (regras, grafo do Beam, job, scoring, API e DAGs). |
+| `notebooks_t1/` | Notebooks do T1 (ingestão, Silver e Gold/treino do modelo) com detecção automática de projeto. |
 
 ---
 
-## 1. Do Trabalho 1 ao Trabalho 2
+## 1. Evolução da Arquitetura (T1 → T2 → Entrega Final)
 
-| | Trabalho 1 | Trabalho 2 |
-|---|---|---|
-| Ingestão | CSVs do FBref carregados por notebook | Batch (temporadas encerradas, até 2025-26) **+ streaming** da temporada 2026-27 via Pub/Sub |
-| Processamento | Notebooks Bronze → Silver → Gold | Notebooks/SQL no batch **+ Dataflow (Apache Beam)** em tempo real, com as mesmas regras da Silver do T1 |
-| Integração | Uma Silver | View `silver.player_season_hybrid`: batch e streaming lado a lado, mesmo schema, coluna `origem` |
-| Modelo | BQML `BOOSTED_TREE_REGRESSOR` no BigQuery | O mesmo modelo, exportado e registrado no **Vertex AI Model Registry** |
-| Predição | `ML.PREDICT` no BigQuery | `ML.PREDICT` sob comando **+ API REST** em contêiner no **Cloud Run** (`POST /predict` → JSON) |
+| Componente | Trabalho 1 (Batch) | Trabalho 2 (Híbrido) | Entrega Final (Integrada + MLOps) |
+|---|---|---|---|
+| **Ingestão** | CSVs históricos carregados por notebook | Batch (`2017–26`) + Streaming (`2026-27`) | Fluxo guiado por atualização de snapshot no GCS + detecção pelo Airflow |
+| **Processamento** | Notebooks Bronze → Silver → Gold | Dataflow (Beam) gravando na Silver | Dataflow com **dedup por mudança** (`entity_key`/`content_key`) + **inferência HTTP em tempo real** (`5 InferenciaCloudRun`) |
+| **Persistência** | Tabelas Medallion no BigQuery | View híbrida `silver.player_season_hybrid` | Silver enriquecida (`predicted_score`, `scored_at`, `score_status`), `gold.ranking_tempo_real` e `gold.qualidade_streaming` |
+| **ML Serving** | BQML `BOOSTED_TREE_REGRESSOR` | Export para Vertex AI + API Cloud Run | Dataflow consome `POST /predict` autenticado durante o streaming e anexa score ao evento |
+| **Orquestração** | Execução manual | Cloud Scheduler + Scheduled Query | **Apache Airflow** em VM (`ingestao_e_gold` + `saude_servicos` com alerta por e-mail) |
 
 ---
 
-## 2. Arquitetura
+## 2. Arquitetura Ponta a Ponta
+
+```mermaid
+flowchart LR
+    subgraph Fonte["Fonte Externa"]
+        C["Crawler FBref<br/>(máquina local)"]
+    end
+
+    subgraph GCS["Cloud Storage (gs://${DATA_BUCKET})"]
+        SNAP["cache/players_stats_2627.csv"]
+        MOD["models/ballon_dor_btree/v1/"]
+    end
+
+    subgraph Batch["Batch (Temporadas Encerradas)"]
+        NB["Notebooks T1 + sql/05<br/>(2017-18 a 2025-26)"]
+        SILB["silver.player_season"]
+        NB --> SILB
+    end
+
+    subgraph Airflow["Orquestração · Airflow (VM e2-medium)"]
+        DAG1["DAG ingestao_e_gold<br/>(*/15 min: checa generation)"]
+        DAG2["DAG saude_servicos<br/>(*/15 min: API, Job, Dataflow, BQ)"]
+    end
+
+    subgraph Stream["Streaming + Inferência em Tempo Real"]
+        JOB["Cloud Run Job<br/>producer-fbref"]
+        PS["Pub/Sub<br/>fbref-player-stats-stream"]
+        DF["Dataflow<br/>ballon-dor-streaming<br/>(Parse → Dedup F1 → Batch)"]
+        API["Cloud Run API (privada)<br/>ballon-dor-api (/predict, /health)"]
+        VAI["Vertex AI Model Registry<br/>ballon-dor-btree"]
+    end
+
+    subgraph BQ["BigQuery (Bronze / Silver / Gold)"]
+        BR["bronze.player_stats_stream_raw<br/>bronze.player_stats_stream_errors"]
+        SILS["silver.player_stats_stream<br/>(enriquecida com predicted_score)"]
+        HYB["silver.player_season_hybrid<br/>(batch + streaming)"]
+        GOLD["gold.player_season_features<br/>gold.ranking_parcial_2027<br/>gold.ranking_tempo_real<br/>gold.qualidade_streaming"]
+    end
+
+    C -->|gcloud storage cp| SNAP
+    SNAP -->|lê generation| DAG1
+    DAG1 -->|1. executa| JOB
+    JOB -->|lê snapshot| SNAP
+    JOB -->|publica JSON| PS
+    PS --> DF
+    DF -->|bruto e dead-letter| BR
+    DF <-->|POST /predict + OIDC| API
+    VAI -->|artefato XGBoost| API
+    MOD --> VAI
+    DF -->|evento enriquecido| SILS
+    SILS --> HYB
+    SILB --> HYB
+    DAG1 -->|2. CALL sp_ranking_parcial_2027| GOLD
+    HYB --> GOLD
+    GOLD -->|exporta stats/ref| MOD
+
+    DAG2 -.->|GET /health| API
+    DAG2 -.->|status execuções| JOB
+    DAG2 -.->|status ativo| DF
+    DAG2 -.->|BigQueryCheckOperator| GOLD
+```
 
 ```
- (1) STREAMING · temporada 2026-27                          BATCH · temporadas encerradas
- ─────────────────────────────────                          ─────────────────────────────
- Crawler FBref (máquina local, soccerdata)                  CSVs FBref 2017–2025 (T1)
-   │ gcloud storage cp                                      CSV 2025-26 do crawler
-   ▼                                                        resultado do Ballon d'Or
- gs://futdados/cache/players_stats_2627.csv                   │ notebooks do T1 + sql/05
+ (1) STREAMING + INFERÊNCIA · temporada 2026-27             (2) BATCH · temporadas encerradas
+ ───────────────────────────────────────────────            ────────────────────────────────
+ Crawler FBref (máquina local, soccerdata)                  CSVs FBref 2017–2025 (T1) + 2025-26
+   │ gcloud storage cp                                        │ notebooks T1 + sql/05 (transação)
+   ▼                                                          ▼
+ gs://${DATA_BUCKET}/cache/players_stats_2627.csv           silver.player_season (2017-18 a 2025-26)
    │                                                          │
- Cloud Scheduler (06:17) ─► Cloud Run Job producer-fbref      │
-   │ 1 evento JSON por jogador                                │
-   ▼                                                          │
- Pub/Sub  fbref-player-stats-stream                           │
-   │ subscription fbref-player-stats-dataflow                 │
-   ▼                                                          │
- (2) Dataflow ballon-dor-streaming (Apache Beam)              │
-   ├─[A] evento bruto ──────► bronze.player_stats_stream_raw  │
-   ├─ 1 parse + schema                                        ▼
-   ├─ 2 seleção e tipagem   ┌─ bronze.players_stats_*_raw, bronze.ballon_dor_2026_raw
-   ├─ 3 nomes padronizados  │
-   ├─ 4 deduplicação        └► silver.player_season (2017-18 a 2025-26)
-   ├─────────────────────► silver.player_stats_stream                  │
-   └─ inválidos ─────────► bronze.player_stats_stream_errors           │
-                                   │                                   │
-          views: silver.player_season_stream_all / player_season_stream│
-                                   ▼                                   ▼
-                        silver.player_season_hybrid  ◄── ponto de encontro (coluna origem)
-                                   │  CALL gold.sp_ranking_parcial_2027()  (todo dia 07:30 + sob comando)
-                                   ▼
-                        gold.player_season_features (z-score por temporada)
-                                   │ treino só no histórico (T1)
-                                   ▼
-                        gold.model_btree_ballon_dor ─ ML.PREDICT ─► gold.ranking_parcial_2027
-                                   │                             └► gold.predictions_2526, top30_2026,
-                                   │                                indicados_2026_vs_previsto, top3_2026_congelado
-                                   │ EXPORT MODEL (sql/08)
-                                   ▼
- (3) gs://futdados/models/ballon_dor_btree/v1/  model/ + preprocessing/
-                                   │ gcloud ai models upload
-                                   ▼
-     Vertex AI Model Registry: ballon-dor-btree (sem endpoint)
-                                   │ a API lê o registro e baixa o artefato na subida
-                                   ▼
- (4) Cloud Run ballon-dor-api (privada, IAM) ◄── HTTP + token ── cURL / Postman / api/validate.py
-       GET /health · GET /model · POST /predict
-       imagens no Artifact Registry (repositório ballon-dor), build pelo Cloud Build
+   │ ──► Airflow DAG ingestao_e_gold (*/15 min)               │
+   │       1) snapshot_novo (generation mudou?)               │
+   │       2) Cloud Run Job producer-fbref                    │
+   │            │ 1 evento JSON por jogador                   │
+   │            ▼                                             │
+   │          Pub/Sub fbref-player-stats-stream               │
+   │            │ subscription fbref-player-stats-dataflow    │
+   │            ▼                                             │
+   │       3) Dataflow ballon-dor-streaming (Apache Beam)     │
+   │            ├─[A] evento bruto ──► bronze.player_stats_stream_raw
+   │            ├─ 1-3 parse, tipagem, nomes + entity/content_key
+   │            ├─ 4 deduplicação por mudança (F1)            │
+   │            ├─ 5 InferenciaCloudRun ◄══ HTTP POST /predict + token OIDC ══► Cloud Run ballon-dor-api
+   │            │      (anexa predicted_score, model_version, scored_at, score_status)   ▲
+   │            ├─► silver.player_stats_stream                │                          │ artefato XGBoost
+   │            └─► bronze.player_stats_stream_errors         │                Vertex AI: ballon-dor-btree
+   │                       │                                  │                          ▲
+   │            views: player_season_stream / gold.ranking_tempo_real                    │
+   │                       ▼                                  ▼                          │
+   │            silver.player_season_hybrid (batch tem prioridade: A2)                   │
+   │                       │                                                             │
+   │       4) CALL gold.sp_ranking_parcial_2027()                                        │
+   │                       ▼                                                             │
+   │            gold.player_season_features ─ ML.PREDICT ─► gold.ranking_parcial_2027    │
+   │                       └─► EXPORT DATA (stats/ref) ──► gs://${DATA_BUCKET}/models/ ──┘
+   │
+   └──► Airflow DAG saude_servicos (*/15 min, em paralelo, alerta por e-mail)
+          ├─ api_health      (GET /health com token OIDC)
+          ├─ job_producer    (última execução de producer-fbref sem falha)
+          ├─ dataflow        (aviso no log se desligado fora da demo)
+          └─ qualidade_dados (BigQueryCheckOperator em gold.qualidade_streaming)
 ```
 
 ### Papel de cada componente
 
 | # | Componente | Serviço GCP | O que faz |
 |---|---|---|---|
-| 1 | Crawler | fora da nuvem | Coleta a tabela "standard" do FBref (Big 5) com o `soccerdata` e grava um CSV. Roda na máquina local porque o FBref bloqueia acessos automatizados vindos de IPs de nuvem. |
-| 1 | Produtor | Cloud Run Job + Cloud Scheduler | Lê o snapshot no GCS e publica 1 evento JSON por jogador no Pub/Sub, sem alterar valores. Roda todo dia às 06:17 ou sob comando. |
-| 1 | Fila | Pub/Sub | Desacopla produtor e pipeline. Entrega pelo menos uma vez e retém por 1 dia. |
-| 2 | Pipeline de streaming | Dataflow | Grava o evento bruto, valida, tipa, padroniza nomes e deduplica. Grava a Silver e manda os inválidos para a dead-letter. |
-| 2 | Armazenamento | BigQuery | Camadas Bronze/Silver/Gold das duas origens. A view híbrida junta batch e streaming. |
-| 2 | Gold e predição em lote | BigQuery ML + scheduled query | A procedure refaz a Gold a partir da view híbrida, roda `ML.PREDICT` e exporta as estatísticas da API. Roda todo dia às 07:30 ou sob comando. |
-| 3 | Registro do modelo | Vertex AI Model Registry | Guarda o modelo exportado do BQML (XGBoost) com versão e metadados. |
-| 4 | Inferência online | Cloud Run | API FastAPI em contêiner que devolve a predição em JSON. |
+| 1 | Crawler | Fora da nuvem | Coleta a tabela "standard" do FBref (Big 5) com o `soccerdata` e grava um CSV. Roda localmente porque o FBref bloqueia IPs de nuvem. |
+| 2 | Orquestrador | Compute Engine (`e2-medium`) + Apache Airflow | Executa `ingestao_e_gold` (detecta novo snapshot no GCS, dispara `producer-fbref`, aguarda e chama `sp_ranking_parcial_2027`) e `saude_servicos` (vigia API, Job, Dataflow e qualidade no BigQuery com alerta por e-mail). |
+| 3 | Produtor | Cloud Run Job (`producer-fbref`) | Lê o snapshot no GCS e publica 1 evento JSON por jogador no Pub/Sub, sem alterar valores. |
+| 4 | Fila | Pub/Sub | Desacopla produtor e Dataflow. Entrega pelo menos uma vez e retém mensagens por 1 dia. |
+| 5 | Streaming + Inferência | Dataflow (`ballon-dor-streaming`) | Grava o bruto, valida/tipa, deduplica por mudança (`entity_key`/`content_key`), envia lotes para `POST /predict` na API do Cloud Run e grava na Silver enriquecida (ou dead-letter em caso de erro). |
+| 6 | Armazenamento e Gold | BigQuery | Camadas Bronze, Silver e Gold. Consolida o ranking em tempo real (`gold.ranking_tempo_real`), qualidade (`gold.qualidade_streaming`), view híbrida e ranking parcial via `ML.PREDICT`. |
+| 7 | Registro e API ML | Vertex AI Model Registry + Cloud Run (`ballon-dor-api`) | Registra o modelo XGBoost exportado do BQML e serve `GET /health`, `GET /model` e `POST /predict` com autenticação IAM privada. |
 
 ---
 
@@ -103,16 +152,18 @@ Evolução do Trabalho 1 (pipeline batch Medallion no BigQuery) para uma arquite
 
 | Camada | Objeto | Origem | Criado por |
 |---|---|---|---|
-| Bronze | `player_stats_stream_raw` | streaming | `sql/01_tables.sql` (gravado pelo Dataflow) |
-| Bronze | `player_stats_stream_errors` | streaming (dead-letter) | `sql/01_tables.sql` |
-| Bronze | `players_stats_2526_raw`, `ballon_dor_2026_raw` | batch | `sql/05_batch_2526.sql` |
-| Silver | `player_stats_stream` | streaming | `sql/01_tables.sql` |
-| Silver | `player_season_stream_all`, `player_season_stream` (views) | streaming | `sql/02_views.sql` |
-| Silver | `player_season` | batch (T1 + 2025-26) | notebooks do T1 + `sql/05` |
-| Silver | `player_season_hybrid` (view) | **batch + streaming** | `sql/04_hybrid_view.sql` |
-| Gold | `player_season_features`, `ranking_parcial_2027`, procedure `sp_ranking_parcial_2027` | híbrida | `sql/06_gold_hibrida.sql` |
-| Gold | `predictions_2526`, `top30_2026`, `indicados_2026_vs_previsto`, `top3_2026_congelado` | batch | `sql/07_top30_2026.sql` |
-| Gold | `model_btree_ballon_dor` | treinado no T1 | notebook Gold do T1 |
+| Bronze | `player_stats_stream_raw` | Streaming | `sql/01_tables.sql` (gravado pelo Dataflow) |
+| Bronze | `player_stats_stream_errors` | Streaming (dead-letter) | `sql/01_tables.sql` |
+| Bronze | `players_stats_2526_raw`, `ballon_dor_2026_raw` | Batch | `sql/05_batch_2526.sql` |
+| Silver | `player_stats_stream` | Streaming (enriquecida, C1) | `sql/01_tables.sql` + `sql/09_enriquecimento.sql` |
+| Silver | `player_season_stream_all`, `player_season_stream` (views) | Streaming | `sql/02_views.sql` |
+| Silver | `player_season` | Batch (T1 + `2025-26`) | Notebooks do T1 + `sql/05_batch_2526.sql` |
+| Silver | `player_season_hybrid` (view) | **Batch + Streaming** | `sql/04_hybrid_view.sql` (prioridade para o batch) |
+| Gold | `player_season_features`, `ranking_parcial_2027`, `sp_ranking_parcial_2027` | Híbrida | `sql/06_gold_hibrida.sql` |
+| Gold | `ranking_tempo_real` (view) | Streaming (tempo real) | `sql/09_enriquecimento.sql` |
+| Gold | `qualidade_streaming` (view, C6) | Qualidade (3 booleanos) | `sql/09_enriquecimento.sql` |
+| Gold | `predictions_2526`, `top30_2026`, `indicados_2026_vs_previsto`, `top3_2026_congelado` | Batch | `sql/07_top30_2026.sql` |
+| Gold | `model_btree_ballon_dor` | Treinado no T1 | `notebooks_t1/gold_ballon_dor.ipynb` |
 
 As tabelas de streaming são **particionadas por dia de ingestão**. A Silver de streaming é **clusterizada por liga e jogador**.
 
@@ -124,33 +175,39 @@ As tabelas de streaming são **particionadas por dia de ingestão**. A Silver de
 |---|---|
 | `producer/publisher.py` | Produtor local: replay do CSV do crawler para o Pub/Sub (`--loop`, `--limit`, `--dry-run`). |
 | `producer/crawlerlimpezaalemacompleto_corrigido.py` | Crawler do FBref (roda fora da nuvem). |
-| `job/` | Cloud Run Job do produtor: `run_job.py`, `Dockerfile`, `requirements.txt`, `cloudbuild.yaml`. |
-| `pipeline/streaming_pipeline.py` | Pipeline Apache Beam. Roda no Dataflow ou localmente com um arquivo. |
-| `ballon_common/` | Regras da Silver do T1 compartilhadas pelo Dataflow (`preprocessing.py`) e detecção do projeto (`gcp.py`). |
+| `job/` | Cloud Run Job do produtor: `run_job.py` (`CACHE_BUCKET` obrigatório), `Dockerfile`, `requirements.txt`, `cloudbuild.yaml`. |
+| `pipeline/` | `streaming_pipeline.py` (pipeline Beam) e `scoring.py` (chamada em lote à API no Cloud Run). |
+| `ballon_common/` | Regras compartilhadas da Silver (`preprocessing.py`, chaves F1) e detecção de projeto (`gcp.py`). |
 | `api/` | API REST: `main.py` (FastAPI), `Dockerfile`, `requirements.txt`, `cloudbuild.yaml`, `validate.py`. |
-| `sql/01` a `04` | Tabelas e views de streaming, consultas da demo e view híbrida. |
-| `sql/05` a `08` | Batch 2025-26, Gold híbrida, Top 30 de 2026 e export do modelo. |
-| `infra/` | Scripts para o Cloud Shell: `00_config` (configuração), `01_setup`, `02_run_pipeline`, `03_drain`, `04_run_producer` e `05_deploy_partes_3_4` (Vertex AI, Cloud Run Job, Scheduler, Gold agendada e API). |
-| `notebooks_t1/` | Notebooks de ingestão e Silver do T1, com o projeto detectado automaticamente. |
-| `tests/` | Testes das regras, do grafo do Beam, do job e da API (rodam sem GCP). |
-| `roteiro_demo_streaming.md` | Passo a passo para testar o fluxo completo e para a demo. |
+| `dags/` | DAGs do Airflow: `comum.py` (alerta e `default_args`), `ingestao_e_gold.py` e `saude_servicos.py`. |
+| `sql/01` a `04` | Tabelas e views de streaming, consultas da demo (incluindo métricas e prova de dedup) e view híbrida. |
+| `sql/05` a `09` | Batch `2025-26` (em transação), Gold híbrida, Top 30 de 2026, export do modelo e enriquecimento/views em tempo real e qualidade (`09`). |
+| `infra/` | Scripts Cloud Shell: `00_config.sh`, `01_setup.sh`, `02_run_pipeline.sh`, `03_drain.sh`, `04_run_producer.sh`, `05_deploy_partes_3_4.sh` e `06_airflow.sh`. |
+| `notebooks_t1/` | Notebooks do T1 (`ingerindobronzev2.ipynb`, `silver_ballon_dor.ipynb`, `gold_ballon_dor.ipynb`) com `get_project_id()`. |
+| `tests/` | Testes automatizados (CI no GitHub Actions: `.github/workflows/tests.yml`). |
+| `docs/contratos.md` | Contratos de integração entre os componentes. |
+| `roteiro_demo_streaming.md` | Passo a passo para teste e demonstração ao vivo. |
 
 ---
 
-## 5. Pré-requisitos
+## 5. Pré-requisitos e Configuração (sem IDs fixos)
 
 - Projeto GCP com faturamento ativo.
-- **Cloud Shell**, que já traz `gcloud`, `bq`, Docker (via Cloud Build) e Python 3.
-- Batch do T1 já carregado: `silver.player_season`, `gold.player_season_features` e o modelo `gold.model_btree_ballon_dor`, criados pelos notebooks do T1.
-- Bucket com os CSVs do T1 (no projeto do grupo, `gs://futdados`).
+- **Cloud Shell** (com `gcloud`, `bq`, Cloud Build e Python 3).
+- Batch do T1 já carregado pelos notebooks em `notebooks_t1/`: `silver.player_season`, `gold.player_season_features` e `gold.model_btree_ballon_dor`.
+- Bucket GCS com os CSVs do T1 e cache do crawler.
 
 ```bash
 git clone https://github.com/FSegurado/PDM_ballon-dor-hybrid-pipeline-gcp && cd PDM_ballon-dor-hybrid-pipeline-gcp
 gcloud config set project trabalho-pdm-joao-fut   # ou o seu projeto
-export DATA_BUCKET=futdados                       # ou o seu bucket (padrão: futdados)
+export DATA_BUCKET=futdados                       # ou o seu bucket (lido pelo infra/00_config.sh)
 ```
 
-> **Projeto e bucket não ficam fixos no código.** Os scripts, o pipeline, o produtor, os SQL e o `api/validate.py` usam o projeto ativo do `gcloud`. O bucket vem da variável `DATA_BUCKET` (padrão `futdados`, o do T1), lida pelo `infra/00_config.sh`. Os SQL citam `gs://futdados/` porque o BigQuery só aceita caminho `gs://` escrito por extenso; a função `run_sql` do `infra/00_config.sh` troca esse caminho pelo `DATA_BUCKET` antes de rodar. O `api/validate.py` descobre o bucket pela própria API (artefato do Vertex AI).
+> **Projeto e bucket não ficam fixos no código (F4 / C7).**
+> - No shell e nos scripts SQL: `infra/00_config.sh` lê o projeto ativo do `gcloud` e a variável `DATA_BUCKET`. Os arquivos em `sql/` usam o marcador explícito `gs://${DATA_BUCKET}/`, e a função `run_sql` substitui `${DATA_BUCKET}` antes de enviar ao `bq`.
+> - No Cloud Run Job (`job/run_job.py`): a variável `CACHE_BUCKET` é obrigatória (definida no deploy pelo `infra/05_deploy_partes_3_4.sh`).
+> - Nos notebooks do T1 (`notebooks_t1/`): todos possuem `get_project_id()` e o bucket pode ser passado via `DATA_BUCKET`.
+> - No Airflow (`dags/`): projeto, bucket, controle de snapshot e e-mail de alerta são lidos exclusivamente de **Airflow Variables** (`project_id`, `data_bucket`, `ultimo_snapshot`, `alerta_email`).
 
 ---
 
@@ -158,92 +215,78 @@ export DATA_BUCKET=futdados                       # ou o seu bucket (padrão: fu
 
 Todos os comandos rodam no Cloud Shell, na raiz do repositório. A ordem importa.
 
-### 6.1 Streaming: infraestrutura (uma vez, ≈2 min)
+### 6.1 Streaming: infraestrutura e evolução de schema (uma vez)
 
 ```bash
+source infra/00_config.sh
 bash infra/01_setup.sh
+run_sql sql/09_enriquecimento.sql   # garante as 6 colunas C1 em projetos existentes + views gold.ranking_tempo_real e gold.qualidade_streaming
 ```
 
-Ativa as APIs e cria o tópico, a subscription, o bucket temporário do Dataflow, a conta de serviço, as tabelas e views de streaming e a view híbrida. Pode rodar de novo sem problema.
-
-> A subscription precisa existir **antes** do produtor publicar. Mensagens publicadas antes dela se perdem.
+> A subscription do Pub/Sub precisa existir **antes** do produtor publicar. Mensagens publicadas antes dela se perdem.
 
 ### 6.2 Batch 2025-26 e Gold híbrida (uma vez)
 
 ```bash
-# CSV da temporada 2025-26 gerado pelo crawler
-source infra/00_config.sh                    # projeto, DATA_BUCKET e a função run_sql
+source infra/00_config.sh
 gcloud storage cp players_stats_2526.csv "gs://${DATA_BUCKET}/bronze/"
 
-run_sql sql/05_batch_2526.sql   # Bronze + Silver 2025-26, resultado 2026
+run_sql sql/05_batch_2526.sql   # Bronze + Silver 2025-26 (em transação) + resultado 2026
 run_sql sql/06_gold_hibrida.sql # procedure + Gold híbrida + ranking 2027 + estatísticas da API
 run_sql sql/07_top30_2026.sql   # Top 30 / Top 3 de 2026 x indicados reais
 ```
 
-### 6.3 Modelo no Vertex AI, produtor no Cloud Run Job e API no Cloud Run (uma vez, ≈10 min)
+### 6.3 Modelo no Vertex AI, produtor no Cloud Run Job e API no Cloud Run (uma vez)
 
 ```bash
-# snapshot da temporada em andamento para o produtor
+source infra/00_config.sh
 gcloud storage cp players_stats_final.csv "gs://${DATA_BUCKET}/cache/players_stats_2627.csv" \
   --custom-metadata=snapshot_date=$(date +%F)
 
 bash infra/05_deploy_partes_3_4.sh
 ```
 
-O script pode rodar de novo; o que já existe é atualizado. Ele faz, em ordem:
-1. ativa as APIs do Cloud Run, Cloud Build, Artifact Registry, Cloud Scheduler, Vertex AI e BigQuery Data Transfer;
-2. cria o repositório `ballon-dor` no Artifact Registry;
-3. cria as contas de serviço do job, da API, do Scheduler e da Gold agendada, só com as permissões necessárias;
-4. recria a procedure da Gold (`sql/06`, que já roda o `CALL` e renova as estatísticas da API), roda o `sql/08` (export do modelo) se ainda não houver export e registra o modelo `ballon-dor-btree` no Vertex AI;
-5. gera as imagens do job e da API com o Cloud Build;
-6. publica o Cloud Run Job `producer-fbref` e agenda o Cloud Scheduler para 06:17;
-7. agenda a Gold híbrida: a scheduled query `gold-hibrida-diaria` roda `CALL gold.sp_ranking_parcial_2027()` todo dia às 07:30 (America/Sao_Paulo), depois do job;
-8. publica a API `ballon-dor-api`: privada, de 0 a 2 instâncias, 1 GiB.
+O script `infra/05_deploy_partes_3_4.sh` cria/atualiza: Artifact Registry (`ballon-dor`), contas de serviço (`producer-job` e `ballon-dor-api`), exportação e registro do modelo `ballon-dor-btree` no Vertex AI Model Registry, build das imagens via Cloud Build, deploy do Cloud Run Job `producer-fbref` e da API privada `ballon-dor-api`. O agendamento periódico fica inteiramente a cargo do Airflow.
 
-### 6.4 Rodar o streaming (a cada teste)
+### 6.4 Orquestrador Apache Airflow na VM (uma vez)
 
 ```bash
-bash infra/02_run_pipeline.sh                  # sobe o Dataflow (3 a 5 min até "Running")
-
-# produtor na nuvem: a mesma execução que o Scheduler faz
-gcloud run jobs execute producer-fbref --region us-central1
-#   mais rápido / menor:  --update-env-vars DELAY=0.1   ou   --update-env-vars LIMIT=300,DELAY=0.2
-
-# alternativa: produtor local com o CSV no Cloud Shell
-bash infra/04_run_producer.sh players_stats_final.csv --delay 0.3 --limit 300
+bash infra/06_airflow.sh
 ```
 
-Acompanhe pelo grafo em **Dataflow → Jobs → ballon-dor-streaming** e pelas consultas de `sql/03_demo_queries.sql` (eventos por minuto, funil bruto → tratado → rejeitado, latência e view híbrida).
+Cria a conta `airflow-orquestrador` com privilégios mínimos (`run.developer`, `run.invoker` apenas em `ballon-dor-api`, `bigquery.*`, `dataflow.viewer`, `storage.objectViewer`), provisiona a VM `airflow` (`e2-medium`, sem IP público) com Airflow standalone via `systemd`, configura o SMTP de alertas por e-mail e sincroniza `dags/`.
 
-### 6.5 Gold e ranking parcial (todo dia às 07:30, ou na hora)
+Para acessar a interface web do Airflow com segurança via túnel IAP:
 
-A scheduled query `gold-hibrida-diaria` atualiza a Gold, o ranking parcial e as estatísticas da API todo dia, depois do job. Para atualizar na hora (por exemplo, numa demo logo depois do streaming):
-
-```sql
-CALL `gold.sp_ranking_parcial_2027`();
-SELECT * FROM gold.ranking_parcial_2027 ORDER BY posicao_prevista LIMIT 10;
+```bash
+gcloud compute ssh airflow --tunnel-through-iap -- -L 8080:localhost:8080
 ```
 
-Histórico das execuções agendadas: **BigQuery → Scheduled queries → gold-hibrida-diaria**.
+Depois abra `http://localhost:8080` no navegador. Na interface do Airflow:
+- **Trigger `ingestao_e_gold`**: verifica se o `generation` do CSV no GCS mudou (`snapshot_novo`), executa o job `producer-fbref`, aguarda o Dataflow esvaziar a fila, roda `CALL gold.sp_ranking_parcial_2027()` e atualiza `ultimo_snapshot`.
+- **Grid `saude_servicos`**: roda a cada 15 min verificando `api_health`, `job_producer`, `dataflow` (apenas aviso fora da demo) e `qualidade_dados` (`gold.qualidade_streaming`).
 
-### 6.6 Desligar (sempre ao terminar)
+### 6.5 Ligar o Dataflow para testes ou demonstração
+
+```bash
+bash infra/02_run_pipeline.sh    # sobe o Dataflow já apontando --api_url para ballon-dor-api (3 a 5 min até "Running")
+```
+
+Acompanhe pelo grafo em **Dataflow → Jobs → ballon-dor-streaming** (`LePubSub` → `1-3 ParseTipagemNomes` → `4 Deduplicacao` → `5 InferenciaCloudRun` → `GravaSilverBQ`) e pelas consultas de `sql/03_demo_queries.sql` (eventos por minuto, funil, Top 10 em tempo real, prova de dedup = 0, taxa de `erro_api` e latência p50/p95).
+
+### 6.6 Desligar ao terminar (economizar créditos)
 
 ```bash
 bash infra/03_drain.sh
 gcloud dataflow jobs list --region us-central1 --status active   # até "Listed 0 items"
+gcloud compute instances stop airflow                           # para a VM fora de testes/demos (cobra só o disco)
 ```
 
 ---
 
 ## 7. Chamar a API
 
-A API é **privada**: só responde a quem tem o papel `roles/run.invoker` no serviço. A chamada leva um token de identidade do Google.
-
-> Para chamar a API:
-> 1. Instale o [Google Cloud CLI](https://cloud.google.com/sdk/docs/install) (ou use o Cloud Shell) e entre com uma conta que tenha o papel `roles/run.invoker` na `ballon-dor-api` (veja como conceder abaixo).
-> 2. Rode os comandos abaixo, trocando `$URL` pela URL da API no topo deste README.
->
-> Sem o token, a API responde **403 Forbidden**, e isso é esperado. O token vale 1 hora; gere outro com `gcloud auth print-identity-token`.
+A API é **privada** (`--no-allow-unauthenticated`): só responde a quem tem `roles/run.invoker` no serviço `ballon-dor-api` com token de identidade do Google. Sem o token, retorna **403 Forbidden**.
 
 ```bash
 URL=$(gcloud run services describe ballon-dor-api --region us-central1 --format 'value(status.url)')
@@ -257,32 +300,7 @@ curl -X POST "$URL/predict" -H "Authorization: Bearer $TOKEN" -H "Content-Type: 
                      "minutes":2900,"age":25,"goals_per90":0.95,"assists_per90":0.15}]}'
 ```
 
-Resposta:
-
-```text
-{"modelo": {"vertex": "projects/.../locations/us-central1/models/...", "versao": "1"},
- "predicoes": [{"season": 2526, "predicted_ballon_dor_score": <score previsto>}]}
-```
-
-| Endpoint | Método | O que faz |
-|---|---|---|
-| `/health` | GET | `ok` quando o modelo está carregado. |
-| `/model` | GET | Registro do Vertex AI usado, lista de features e temporadas disponíveis para o z-score. |
-| `/predict` | POST | Recebe `instances` com as estatísticas **cruas** de um ou mais jogadores e devolve o score previsto de cada um. |
-
-**Entrada do `/predict`:** `season` (código do T1, ex.: `2526` = 2025-26), `league`, `pos_primary`, `minutes`, `age`, `goals_per90` e `assists_per90`. Qualquer outra feature crua do T1 também é aceita (`xg_per90`, `kp_per90`...). Campo ausente recebe a média do treino, como o BigQuery ML faz.
-
-**Como a API carrega o modelo:** na subida, ela consulta o Vertex AI Model Registry (`ballon-dor-btree`), baixa do GCS o artefato que o registro aponta e as estatísticas de pré-processamento ao lado dele. Depois aplica o mesmo z-score por temporada da Gold e o mesmo encoding do BQML.
-
-**Postman:** POST em `<URL>/predict`. Na aba Authorization, escolha Bearer Token e cole a saída de `gcloud auth print-identity-token` (vale 1 h).
-
-**Validação contra o BigQuery:** `python3 api/validate.py "$URL"` compara a API com o `ML.PREDICT` numa amostra exportada a cada `CALL gold.sp_ranking_parcial_2027()`.
-
-**Dar acesso a outra pessoa:**
-```bash
-gcloud run services add-iam-policy-binding ballon-dor-api --region us-central1 \
-  --member="user:EMAIL_DA_PESSOA" --role="roles/run.invoker"
-```
+**Validação contra o BigQuery:** `python3 api/validate.py "$URL"` compara as respostas da API com o `ML.PREDICT` na amostra exportada a cada `CALL gold.sp_ranking_parcial_2027()`.
 
 ---
 
@@ -291,55 +309,51 @@ gcloud run services add-iam-policy-binding ballon-dor-api --region us-central1 \
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python -m pytest -q          # regras, grafo do Beam, job e API
+python -m pytest -q          # regras, grafo do Beam, scoring, job e API
 
-# pipeline inteiro na máquina, a partir do CSV real
+# pipeline inteiro na máquina, a partir do CSV real (sem API: score_status = 'sem_api')
 python producer/publisher.py --cache players_stats_final.csv --only-season 2627 --dry-run mensagens.jsonl
 python pipeline/streaming_pipeline.py --input_file mensagens.jsonl --output_dir saida_local
 # saida_local/bronze_raw.jsonl · silver.jsonl · errors.jsonl
 ```
 
-Os testes da API e do job são pulados se `xgboost`, `fastapi` ou as bibliotecas do Google Cloud não estiverem instalados. Para incluí-los: `pip install -r api/requirements.txt -r job/requirements.txt`.
+Para rodar os testes de DAGs do Airflow (`tests/test_dags.py`), utilize um ambiente separado `.venv-airflow` com `apache-airflow[google]` e o arquivo oficial de *constraints*, evitando conflito de dependências com o Apache Beam.
 
 ---
 
 ## 9. Decisões técnicas
 
-**Streaming (partes 1 e 2)**
-- **O crawler roda fora da nuvem; o produtor, dentro.** O FBref bloqueia acessos automatizados vindos de IPs de nuvem. O crawler grava um snapshot no GCS, e o Cloud Run Job (agendado) faz o replay para o Pub/Sub.
-- **O produtor não transforma nada nem injeta erros.** Limpeza é papel do pipeline, e só chegam à dead-letter problemas reais do crawler.
-- **O Dataflow faz o que é por evento; as views fazem o que junta linhas.** Transferências, métricas por 90 min e corte de minutos dependem de várias mensagens do mesmo jogador. Por isso ficam nas views, que aplicam as regras da Silver do T1 sobre a última coleta. No CSV real de 2025-26, a view devolve os mesmos 1.597 jogadores que a lógica pandas do T1.
-- **Bruto e tratado gravados juntos.** O evento original vai para a Bronze antes de qualquer transformação. Se uma regra mudar, dá para reprocessar.
-- **Dead-letter em tabela.** JSON quebrado, campo obrigatório vazio, texto em campo numérico, valor negativo, temporada inválida e linhas recusadas pelo BigQuery não derrubam o job: vão para `bronze.player_stats_stream_errors` com a etapa e o motivo.
-- **Deduplicação em duas camadas.** O Pub/Sub entrega pelo menos uma vez, e o job diário republica o mesmo snapshot enquanto o crawler não sobe um novo. O Dataflow guarda cada chave de conteúdo (`record_key`: jogador, clube, coleta e números) por 30 dias, em estado por chave numa janela global, e descarta qualquer repetição nesse prazo, mesmo vinda em outro dia. Um timer apaga a chave depois dos 30 dias, para o estado não crescer sem limite. A view usa só a última coleta de cada jogador e clube. Limite: drenar o job zera o estado; a view continua correta, mas a Silver pode receber uma cópia a mais.
-- **Particionamento por dia de ingestão e clusterização por liga e jogador.** As consultas filtram "hoje" e agrupam por jogador. A consulta 8 do `sql/03` mostra a diferença em bytes processados.
-- **Streaming inserts.** A linha fica consultável em segundos.
-- **Corte de minutos proporcional.** O T1 usa 900 min na temporada inteira. No streaming, o corte vira `900 × rodadas jogadas ÷ rodadas totais da liga` (38 rodadas, ou 34 na Bundesliga e na Ligue 1).
+**Streaming, Inferência e Qualidade**
+- **O crawler roda fora da nuvem; o produtor, dentro.** O FBref bloqueia acessos automatizados vindos de IPs de nuvem. O crawler grava um snapshot no GCS, e o Cloud Run Job (`producer-fbref`) publica no Pub/Sub.
+- **Fluxo guiado pelas atualizações da fonte (F2).** O FBref só atualiza as estatísticas depois de cada rodada, então não existe um "evento por segundo" de verdade nessa fonte. O pipeline reage a cada atualização dela. O crawler sobe um snapshot novo para o Cloud Storage. O Airflow (DAG `ingestao_e_gold`) confere a cada 15 min se o arquivo mudou e, só nesse caso, dispara o job que publica 1 evento por jogador. O Dataflow guarda o último conteúdo de cada jogador · clube e só deixa passar o que **mudou**. Assim, cada linha nova da Silver representa uma mudança real ("o jogador X jogou e os números dele mudaram"), e só ela é pontuada pela API. Um snapshot republicado sem mudança gera 0 linhas novas e só aumenta o contador `silver/sem_mudanca`.
+- **Deduplicação por mudança (F1).** O Pub/Sub entrega cada mensagem pelo menos uma vez, e o mesmo snapshot pode ser publicado de novo. O Dataflow guarda, para cada `entity_key` (jogador, clube e temporada), o último `content_key` emitido (a `entity_key` mais os números e a idade). Ele só emite o evento quando o `content_key` mudou. Nenhuma das duas chaves usa a data da coleta, então um snapshot igual com outra data também é descartado. O estado fica numa janela global, e um timer renovado a cada evento apaga a chave depois de 30 dias sem eventos dela. Os contadores `silver/sem_mudanca` e `silver/mudancas_emitidas` aparecem no painel do job. Prova: nenhum `content_key` se repete na Silver dentro da janela do job ativo. Limite: drenar o job zera o estado, e o próximo job deixa passar o snapshot inteiro uma vez.
+- **Inferência em tempo real dentro do Dataflow (`5 InferenciaCloudRun`).** Após a deduplicação, o pipeline agrupa eventos com `BatchElements(1..50)` e chama `POST /predict` na API privada do Cloud Run com token OIDC da conta `dataflow-streaming`, timeout de 10 s e até 3 tentativas. Em caso de falha na API, a linha não é perdida: segue para a Silver com `predicted_score = NULL` e `score_status = 'erro_api'`, incrementando `inferencia/falhas_api`.
+- **Dead-letter em tabela.** JSON quebrado, campo obrigatório vazio, texto em campo numérico, valor negativo, temporada inválida e linhas recusadas pelo BigQuery vão para `bronze.player_stats_stream_errors` com a etapa e o motivo.
+- **Particionamento por dia de ingestão e clusterização por liga e jogador.** Consultas de demo e monitoramento (`gold.qualidade_streaming`) leem apenas a partição do dia (`DATE(ingest_ts) = CURRENT_DATE()`).
 
-**Gold, modelo e API (partes 3 e 4)**
-- **O modelo não foi retreinado.** A Gold híbrida usa a mesma query do T1 lendo a view híbrida. Como o z-score é por temporada, as linhas históricas ficam idênticas. O modelo foi treinado só com temporadas encerradas: treino 2017-18 a 2021-22, teste 2022-23 e 2023-24.
-- **Gold agendada, e também sob comando.** A scheduled query `gold-hibrida-diaria` roda `gold.sp_ranking_parcial_2027` todo dia às 07:30 (America/Sao_Paulo), depois do job das 06:17. Ela usa uma conta de serviço própria (`gold-scheduler`) que só edita o BigQuery e grava no bucket do modelo. O `ML.PREDICT` continua fora das views; o `CALL` manual segue disponível para a demo. Se o Dataflow estiver desligado nesse horário, a execução só recalcula os mesmos dados (custa centavos).
-- **Vertex AI sem endpoint.** O modelo fica registrado (versão, artefato, contêiner `xgboost-cpu 1.7`) sem custo por hora. A API carrega o artefato apontado pelo registro.
-- **API privada, com contas de serviço de acesso mínimo.** `--no-allow-unauthenticated`. O acesso é liberado por pessoa com `roles/run.invoker`.
-- **Escala a zero.** A API tem de 0 a 2 instâncias. A primeira chamada depois de um tempo parado demora alguns segundos, porque baixa o modelo.
+**Batch, Gold, Serving e Orquestração**
+- **Batch tem prioridade na view híbrida (A2) e carga em transação (A5).** `silver.player_season_hybrid` filtra no streaming as temporadas ausentes no batch, garantindo que temporadas encerradas nunca sejam sobrescritas pelo streaming. A atualização de `2025-26` no batch usa `BEGIN TRANSACTION ... COMMIT TRANSACTION`.
+- **O modelo não foi retreinado.** Treinado no T1 apenas com temporadas encerradas (`2017-18` a `2021-22` em treino, `2022-23` e `2023-24` em teste). O z-score é calculado por temporada.
+- **Orquestrador único no Airflow (F3).** Cloud Scheduler e Scheduled Query foram removidos do `infra/05_deploy_partes_3_4.sh`; o DAG `ingestao_e_gold` coordena disparo do produtor + atualização da Gold (`CALL gold.sp_ranking_parcial_2027()`), e o DAG `saude_servicos` monitora API, Job, Dataflow e qualidade de dados com alerta por e-mail via SMTP.
+- **Vertex AI sem endpoint + Cloud Run escala a zero.** O modelo fica registrado sem custo por hora e a API escala a 0 instâncias quando ociosa.
 
 ---
 
 ## 10. Evidências
 
-- **API x BigQuery (03/11/2026):** em 45 jogadores de 2023-24, 2025-26 e 2026-27, a maior diferença entre a API e o `ML.PREDICT` foi de 0,00005 (`api/validate.py`).
-- **Streaming x lógica do T1:** a view de streaming reproduz os 1.597 jogadores de 2025-26 da Silver pandas do T1.
-- **Ballon d'Or 2026:** `gold.top30_2026` e `gold.indicados_2026_vs_previsto` comparam o Top 30 previsto com os 30 indicados reais. O `gold.top3_2026_congelado` foi gerado em 03/11/2026, depois da cerimônia de 26/10. Como o modelo foi treinado sem 2026, é um teste retrospectivo, não uma previsão feita antes.
+- **API x BigQuery (03/11/2026):** em 45 jogadores de `2023-24`, `2025-26` e `2026-27`, a maior diferença entre a API e o `ML.PREDICT` foi de `0,00005` (`api/validate.py`).
+- **Streaming x lógica do T1:** a view de streaming reproduz os `1.597` jogadores de `2025-26` da Silver pandas do T1.
+- **Ballon d'Or 2026:** `gold.top30_2026` e `gold.indicados_2026_vs_previsto` comparam o Top 30 previsto com os 30 indicados reais. O `gold.top3_2026_congelado` foi gerado em `03/11/2026`, depois da cerimônia de `26/10` (teste retrospectivo).
 
 ---
 
 ## 11. Limitações conhecidas
 
-1. **O crawler traz só a tabela "standard" do FBref** (minutos, gols, assistências, pênaltis e cartões). xG, chutes, passes, progressão, defesa e `Team Success_PPM` ficam nulos em 2025-26 e 2026-27 e recebem a média do treino. Na prática, as predições dessas temporadas dependem de gols, assistências, minutos, idade, liga e posição.
+1. **O crawler traz só a tabela "standard" do FBref** (minutos, gols, assistências, pênaltis e cartões). Métricas avançadas (xG, chutes, passes, defesa e `Team Success_PPM`) ficam nulas em `2025-26` e `2026-27` e recebem a média do treino.
 2. **Sem contexto de time** (`team_rank_proxy`, `is_*_proxy`) nas temporadas do crawler, pelo mesmo motivo.
-3. **Idade no formato "anos-dias".** Na temporada em andamento, o FBref grava `29-008`. O módulo comum lê como 29.
-4. **A API lê as estatísticas só na subida.** Cada `CALL gold.sp_ranking_parcial_2027()` exporta a média e o desvio por temporada para o GCS, mas uma instância da API que já está ligada continua com os da subida dela. Ela pega os novos na próxima subida (a API escala a zero quando fica parada) ou num novo `bash infra/05_deploy_partes_3_4.sh`.
-5. **Campanha em seleções** (Copa do Mundo) fica fora do modelo.
+3. **Idade no formato "anos-dias"** (`29-008` -> `29`).
+4. **Campanha em seleções** (Copa do Mundo) fica fora do modelo.
+5. **Crawler fora da nuvem** devido ao bloqueio do FBref a IPs de datacenter.
 
 ---
 
@@ -347,29 +361,8 @@ Os testes da API e do job são pulados se `xgboost`, `fastapi` ou as bibliotecas
 
 | Recurso | Cobrança |
 |---|---|
-| Dataflow (1 worker `e2-standard-2`, Streaming Engine) | Por hora enquanto ligado, mesmo sem mensagens. **Ligue só para testar ou apresentar e rode `infra/03_drain.sh`.** |
+| Dataflow (1 worker `e2-standard-2`, Streaming Engine) | Por hora enquanto ligado. **Ligue só para testes ou demo e execute `infra/03_drain.sh`.** |
+| VM Airflow (`e2-medium`, sem IP público) | ~US$ 25–30/mês se ligada 24h; **desligue fora de testes/demos (`gcloud compute instances stop airflow`)** para pagar apenas o disco. |
 | Pub/Sub, streaming inserts, BigQuery | Centavos neste volume (~2 mil eventos por varredura). |
-| Cloud Run (API com 0 instâncias mínimas, Job) | Só durante as requisições ou execuções. |
-| Vertex AI Model Registry (sem endpoint) | Sem custo por hora; só o armazenamento no GCS. |
-
----
-
-## 13. Notebooks do T1 com projeto automático
-
-`notebooks_t1/` tem a ingestão e a Silver com uma célula nova no topo (`get_project_id()`), no lugar do ID fixo. No BigQuery Studio o projeto é detectado sozinho. Em outro ambiente, defina antes `os.environ["GOOGLE_CLOUD_PROJECT"] = "seu-projeto"`.
-
-- Na ingestão, o bucket `futdados` continua fixo, porque nome de bucket é global. Num projeto novo, crie um bucket e troque `BUCKET_NAME`.
-- O notebook da Gold e do treino do T1 (`gold_ballon_dor.ipynb`) cria `gold.player_season_features` e `gold.model_btree_ballon_dor`. Para rodá-lo em outro projeto, faça a mesma troca: cole a célula do `get_project_id()` e mude `PROJECT = "trabalho-pdm-joao-fut"` para `PROJECT = PROJECT_ID`.
-
-**Ordem para reproduzir do zero:** notebooks do T1 (`notebooks_t1/`: Bronze → Silver → Gold) → parte 2 (`infra/01_setup.sh`) → `sql/05` → `sql/06` → `sql/07` → `sql/08` → `bash infra/05_deploy_partes_3_4.sh`.
-
-```bash
-URL=$(gcloud run services describe ballon-dor-api --region us-central1 --format 'value(status.url)')
-TOKEN=$(gcloud config config-helper --force-auth-refresh --format='value(credential.id_token)')
-curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" "$URL/predict" \
-  -d '{"instances":[{"season":2526,"league":"ENG-Premier League","pos_primary":"FW","minutes":2900,"age":25,"goals_per90":0.95,"assists_per90":0.15}]}'
-python3 api/validate.py "$URL"
-gcloud run jobs execute producer-fbref --region us-central1
-```
-
-Lembrete: o job publica no Pub/Sub mesmo com o Dataflow desligado, mas as mensagens só ficam 1 dia na subscription. Para elas chegarem ao BigQuery, ligue o pipeline (`infra/02_run_pipeline.sh`) antes ou logo depois do job.
+| Cloud Run (API `min-instances 0`, Job) | Apenas durante requisições ou execuções. |
+| Vertex AI Model Registry (sem endpoint) | Sem custo por hora; apenas armazenamento no GCS. |
