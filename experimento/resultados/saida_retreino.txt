@@ -1,0 +1,55 @@
+jogadores sem nacionalidade: 2 de 12939
+rotulados por temporada: {1718: 27, 1819: 25, 2021: 30, 2122: 28, 2223: 30, 2324: 30, 2425: 29, 2526: 27}
+cobertura: liga 100.0%, Champions 2685 jogadores-temporada, gols em seleção 386, voto anterior 226
+conferência Copa 2026:
+          player nation  sel_gols  sel_fase
+  Kylian Mbappé    FRA        10         5
+Jude Bellingham    ENG         7         5
+ Erling Haaland    NOR         7         4
+Ousmane Dembélé    FRA         6         5
+     Harry Kane    ENG         6         5
+Mikel Oyarzabal    ESP         5         7
+   Ismaila Sarr    SEN         4         3
+Vinicius Júnior    BRA         4         3
+                      variante  media10  media30 a2026  venc a2026_com2025  venc_b
+        A. Atual (cópia local)     3.83     9.67  5/10     2          5/10       1
+     B. Sem fonte nova: totais     3.83    10.83  5/10     1          2/10       1
+C. + voto anterior (Wikipedia)     4.33    11.50  4/14    11          3/13      17
+       D. C + liga e Champions     4.67    14.33  6/16     6          5/16      12
+            E. D com ordenação     5.00    15.33  6/17     5          6/18       5
+               F. D + seleções     5.67    15.50  5/17     7          5/17       8
+            G. F com ordenação     5.00    15.83  6/17     5          6/17       5
+        H. G sem voto anterior     5.00    15.17  6/15     1          6/16       2
+escolhida: G. F com ordenação
+               player       club_main  rank_real
+         Lamine Yamal       Barcelona        3.0
+        Kylian Mbappé     Real Madrid        2.0
+      Ousmane Dembélé        Paris SG        7.0
+       Erling Haaland Manchester City        8.0
+           Harry Kane   Bayern Munich        1.0
+     Lautaro Martínez           Inter       22.0
+      Vinicius Júnior     Real Madrid       17.0
+             Raphinha       Barcelona        NaN
+            Luis Díaz   Bayern Munich       24.0
+        Michael Olise   Bayern Munich        9.0
+          Nuno Mendes        Paris SG       23.0
+   Warren Zaïre-Emery        Paris SG        NaN
+        Ferran Torres       Barcelona       16.0
+      Bradley Barcola        Paris SG        NaN
+          Désiré Doué        Paris SG        NaN
+        Achraf Hakimi        Paris SG       13.0
+Khvicha Kvaratskhelia        Paris SG        6.0
+          Declan Rice         Arsenal       15.0
+     Fabián Ruiz Peña        Paris SG       10.0
+      Viktor Gyökeres         Arsenal        NaN
+       Illia Zabarnyi        Paris SG        NaN
+           João Neves        Paris SG       19.0
+         Senny Mayulu        Paris SG        NaN
+        Gonçalo Ramos        Paris SG        NaN
+   Robert Lewandowski       Barcelona        NaN
+     Federico Dimarco           Inter        NaN
+          Lee Kang-in        Paris SG        NaN
+        Willian Pacho        Paris SG       20.0
+      Lucas Hernández        Paris SG        NaN
+                Pedri       Barcelona        NaN
+modelos salvos em experimento/modelo

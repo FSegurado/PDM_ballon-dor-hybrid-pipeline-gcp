@@ -1,0 +1,7 @@
+# dados do BigQuery, fontes baixadas e saídas geradas pelos scripts: não vão para o repositório
+dados/
+fontes/
+modelo/
+bq/
+.venv-*/
+__pycache__/

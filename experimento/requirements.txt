@@ -1,0 +1,4 @@
+# retreino.py e experimento.py (as tabelas de resultados/ saíram com estas versões)
+xgboost==3.4.1
+pandas==3.1.2
+numpy
