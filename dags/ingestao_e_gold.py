@@ -6,6 +6,7 @@ Fluxo (plano de ação 2.4; F2 e F3):
 - `snapshot_novo` compara o `generation` do CSV do crawler com a Variable `ultimo_snapshot`.
   Igual = nada novo: as tarefas seguintes ficam "skipped" (isso não é erro).
 - `job_producer_fbref` executa o Cloud Run Job e só termina quando a execução termina; falha se o job falhar.
+  No Trigger com config dá para passar `limite` e `delay` (viram LIMIT e DELAY do job só nessa execução).
 - `espera_dataflow` dá 3 min para o Dataflow esvaziar a subscription.
 - `gold_call` refaz a Gold (`CALL gold.sp_ranking_parcial_2027()`).
 - `marca_snapshot` grava o `generation` na Variable. Só roda se tudo antes deu certo; se algo falhar, o
@@ -20,6 +21,7 @@ import time
 
 import pendulum
 from airflow import DAG
+from airflow.models.param import Param
 from airflow.exceptions import AirflowFailException
 from airflow.models import Variable
 from airflow.operators.python import PythonOperator, ShortCircuitOperator
@@ -76,6 +78,13 @@ with DAG(
     catchup=False,
     max_active_runs=1,
     default_args=default_args,
+    # Parâmetros do botão "Trigger DAG w/ config" (para a demo caber nos 10 min). Padrão = snapshot completo,
+    # que leva ~20 min (cerca de 2 mil eventos a 0,5 s cada). Ex. da demo: limite=300, delay=0.1.
+    params={
+        "limite": Param("", type="string", description="Máximo de eventos que o job publica (vazio = todos)"),
+        "delay": Param("0.5", type="string", description="Segundos entre eventos (padrão do job: 0.5)"),
+    },
+    render_template_as_native_obj=False,
     tags=["ingestao", "gold"],
 ) as dag:
     t_snapshot = ShortCircuitOperator(task_id="snapshot_novo", python_callable=snapshot_novo)
@@ -86,6 +95,11 @@ with DAG(
         region=REGION,
         job_name=JOB_NAME,
         timeout_seconds=3600,          # o job tem task-timeout de 3600 s
+        # só LIMIT e DELAY mudam, e só para esta execução; LIMIT vazio = sem limite (o job trata assim)
+        overrides={"container_overrides": [{"env": [
+            {"name": "LIMIT", "value": "{{ params.limite }}"},
+            {"name": "DELAY", "value": "{{ params.delay }}"},
+        ]}]},
     )
 
     t_espera = PythonOperator(task_id="espera_dataflow", python_callable=espera_dataflow)

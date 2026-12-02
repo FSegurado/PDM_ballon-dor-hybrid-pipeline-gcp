@@ -46,6 +46,9 @@ def test_ingestao_e_gold_usa_job_e_call_corretos(dagbag):
     job = dag.get_task("job_producer_fbref")
     assert job.job_name == "producer-fbref" and job.region == "us-central1"
     assert job.project_id == "{{ var.value.project_id }}"  # nada fixo no código (C7)
+    envs = {e["name"]: e["value"] for e in job.overrides["container_overrides"][0]["env"]}
+    assert envs == {"LIMIT": "{{ params.limite }}", "DELAY": "{{ params.delay }}"}
+    assert dag.params["limite"] == "" and dag.params["delay"] == "0.5"  # padrão = snapshot completo
     sql = dag.get_task("gold_call").configuration["query"]["query"]
     assert "gold.sp_ranking_parcial_2027" in sql and sql.lstrip().upper().startswith("CALL")
     assert "trabalho-pdm" not in sql and "futdados" not in sql
