@@ -65,6 +65,9 @@ AIRFLOW__WEBSERVER__WORKERS=2
 AIRFLOW__WEBSERVER__DEFAULT_UI_TIMEZONE=America/Sao_Paulo
 AIRFLOW__WEBSERVER__EXPOSE_CONFIG=False
 AIRFLOW__CORE__PARALLELISM=8
+# google-auth 2.49 (do constraints) quebra em google.auth.default() na VM ('Request' sem 'session') quando o
+# servidor de metadados oferece mTLS; desligar o mTLS do metadados resolve e não afeta o acesso às APIs
+GCE_METADATA_MTLS_MODE=none
 AIRFLOW__SMTP__SMTP_HOST=smtp.gmail.com
 AIRFLOW__SMTP__SMTP_PORT=587
 AIRFLOW__SMTP__SMTP_STARTTLS=True
