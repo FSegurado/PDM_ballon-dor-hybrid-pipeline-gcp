@@ -59,5 +59,13 @@ def extrair_e_limpar_fbref(seasons=["2627"], output_path="players_stats_final.cs
     print(f"[+] Sucesso! Ficheiro final unificado guardado como '{output_path}'.")
     print("Ligas finais presentes no ficheiro:", df_clean["league"].unique())
 
+    # 5. Contexto de fontes externas (openfootball e Wikipedia), em arquivo separado:
+    # o CSV principal é o contrato com o pipeline e não muda.
+    try:
+        from fontes_externas import salvar_contexto
+        salvar_contexto(df_clean, output_path.removesuffix(".csv") + "_contexto.csv")
+    except Exception as e:  # o CSV principal já está salvo; sem contexto, a coleta continua valendo
+        print(f"[!] Não consegui gerar o contexto externo: {e}")
+
 if __name__ == "__main__":
     extrair_e_limpar_fbref()
