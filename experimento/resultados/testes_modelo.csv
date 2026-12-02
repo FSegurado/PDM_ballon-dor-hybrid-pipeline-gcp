@@ -1,0 +1,15 @@
+teste,resultado,detalhe
+integridade dos atributos,APROVADO,"12939 linhas, 33 atributos, 0 chaves repetidas, 0 nulos"
+paridade BigQuery x local,APROVADO,"12939 linhas comparadas, maior diferença 8.9e-16"
+2026: top 10 e top 30 não piores que o oficial,APROVADO,"novo 6/17, oficial 5/9"
+2026: posição prevista do vencedor não pior que o oficial,REPROVADO,"vencedor em 5º no novo, 3º no oficial"
+estabilidade entre as 25 sementes (2026),APROVADO,"top10 de 5 a 6, top30 de 15 a 18"
+corte temporal do oficial (2022-23 e 2023-24),APROVADO,novo 5/16 e 7/14; oficial 2/10 e 3/11
+2026-27: campanha de liga para todos os jogadores,APROVADO,100.0% cobertos; sem par: []
+2026-27: fonte de liga em dia com os dados do FBref (até 14 dias),APROVADO,"pior liga até 2026-10-11, dados dos jogadores até 2026-10-12 (carga em 2026-11-21): 1 dias"
+"2026-27: gols dos jogadores batem com gols dos clubes (0,80 a 0,95; no treino 0,87 a 0,91)",APROVADO,"ENG 0.86, ESP 0.87, FRA 0.85, GER 0.88, ITA 0.91"
+2026-27: dados da Champions disponíveis,APROVADO,"21 clubes, até 1 jogos"
+2026-27: todos os atributos do modelo podem ser montados,APROVADO,33 de 33 colunas
+2026-27: top 30 não depende de como a Champions ausente é preenchida (27 de 30),APROVADO,29 de 30 iguais entre preencher com a média e com zero
+2026-27: nenhum clube com mais de 8 dos 30,APROVADO,Barcelona: 6
+2026-27: top 30 sem excesso de pouca minutagem (até 5 com menos de 270 min),APROVADO,1 jogadores
