@@ -61,7 +61,9 @@ case "${1:-criar}" in
   smtp)
     # a senha de app do Gmail vai só para /etc/airflow/smtp.env na VM (modo 600, dono root)
     read -r -s -p "Senha de app do Gmail (não aparece na tela): " SENHA; echo
+    SENHA="$(printf '%s' "${SENHA}" | LC_ALL=C tr -cd 'A-Za-z0-9')"   # o Google mostra a senha em blocos com espaços
     [[ -n "${SENHA}" ]] || { echo "ERRO: senha vazia" >&2; exit 1; }
+    echo "recebida: ${#SENHA} caracteres (a senha de app do Gmail tem 16)"
     printf 'AIRFLOW__SMTP__SMTP_PASSWORD=%s\n' "${SENHA}" \
       | ssh_vm --command 'sudo install -d -m 755 /etc/airflow && sudo sh -c "umask 077 && cat > /etc/airflow/smtp.env" && sudo systemctl restart airflow'
     unset SENHA
