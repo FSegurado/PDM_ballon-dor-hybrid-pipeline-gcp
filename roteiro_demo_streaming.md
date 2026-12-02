@@ -90,7 +90,7 @@ gcloud compute ssh airflow --zone us-central1-a --tunnel-through-iap \
   --command 'sudo cat /opt/airflow/home/standalone_admin_password.txt'
 ```
 
-Na interface, ligue os DAGs `ingestao_e_gold` e `saude_servicos` (chave "pausado"). Para a demo disparar de verdade, **zere a Variable**, senão o `snapshot_novo` vê o mesmo arquivo e pula tudo (isso também é um teste: "snapshot sem novidade"):
+Na interface, ligue os DAGs `ingestao_e_gold` e `saude_servicos` (chave "pausado"). Para a demo disparar de verdade, **zere a Variable**, senão o `snapshot_novo` vê o mesmo arquivo e pula tudo (isso também é um teste: "snapshot sem novidade"). **Zere só na hora do Trigger (seção 4):** se o ciclo automático de 15 min rodar antes, ele publica o snapshot completo (~20 min) e o seu Trigger fica na fila.
 
 ```bash
 bash infra/06_airflow.sh af variables set ultimo_snapshot ""
@@ -131,7 +131,23 @@ Airflow (`ingestao_e_gold` → Graph), Cloud Run → Jobs → `producer-fbref`, 
 
 ## 4. Rodar
 
-**Trigger do `ingestao_e_gold`** (Pessoa 4): na interface do Airflow, botão ▶ **Trigger DAG**, depois **Graph**. Ou: `bash infra/06_airflow.sh af dags trigger ingestao_e_gold`.
+**Trigger do `ingestao_e_gold`** (Pessoa 4), com `limite` e `delay` para caber na demo:
+
+1. Zere a Variable: `bash infra/06_airflow.sh af variables set ultimo_snapshot ""`.
+2. Logo em seguida, na interface do Airflow, botão ▶ **Trigger DAG** (ou **Trigger DAG w/ config**). No formulário, preencha `limite` = `300` e `delay` = `0.1` e confirme. Depois abra o **Graph**.
+
+Pelo terminal, o mesmo disparo:
+
+```bash
+bash infra/06_airflow.sh af dags trigger ingestao_e_gold --conf '{"limite":"300","delay":"0.1"}'
+```
+
+| Parâmetro | O que faz | Na demo | Se ficar no padrão |
+|---|---|---|---|
+| `limite` | máximo de eventos que o job publica (`LIMIT`) | `300` | vazio = snapshot completo |
+| `delay` | segundos entre eventos (`DELAY`) | `0.1` | `0.5` (completo leva ~20 min) |
+
+Os dois valem só para essa execução; o ciclo automático usa o padrão. Com `limite`, o `marca_snapshot` marca o snapshot como processado mesmo publicando só uma parte. Para publicar o resto depois, zere a `ultimo_snapshot` e dispare sem `limite`.
 
 | Tarefa | O que acontece | ✅ Esperado |
 |---|---|---|
@@ -141,7 +157,7 @@ Airflow (`ingestao_e_gold` → Graph), Cloud Run → Jobs → `producer-fbref`, 
 | `gold_call` | `CALL gold.sp_ranking_parcial_2027()` | Verde; **BigQuery → Histórico de jobs** mostra o `CALL` rodado pela conta `airflow-orquestrador` |
 | `marca_snapshot` | Grava o `generation` na Variable `ultimo_snapshot` | Verde. Um novo Trigger agora vira tudo **skipped** |
 
-O tempo do job depende do tamanho do snapshot (~2 mil jogadores). Ensaie com o snapshot completo e cronometre; se não couber nos 1:30 da demo, mostre o Trigger e passe para o print do Graph verde.
+O tempo do job depende do `limite` e do `delay`; depois dele vêm os 3 min fixos do `espera_dataflow`. Ensaie com os valores da demo e cronometre; se o Graph não ficar verde a tempo, mostre o Trigger e passe para o print do Graph verde.
 
 **Alerta por e-mail** (Pessoa 4/3): Trigger do DAG `teste_alerta`. A tarefa falha de propósito, tenta de novo uma vez e, na falha final, chega um e-mail em `alerta_email`. Esse e-mail é o print da etapa 12 (junto com o Grid do `saude_servicos`).
 
@@ -198,6 +214,7 @@ gcloud run services update ballon-dor-api --region us-central1 --min-instances 0
 | Interface do Airflow não abre | `bash infra/06_airflow.sh status`. Se a VM está `TERMINATED`, `bash infra/06_airflow.sh ligar` e espere ~2 min. Se o `airflow` não está `active`: `gcloud compute ssh airflow --zone us-central1-a --tunnel-through-iap --command 'sudo systemctl restart airflow'` |
 | Túnel recusa conexão (`failed to connect to backend`) | A VM ainda está subindo, ou falta `roles/iap.tunnelResourceAccessor`. Espere 1 min e tente de novo |
 | `snapshot_novo` ficou verde, o resto **skipped** | O snapshot é o mesmo do último ciclo. Para forçar: `bash infra/06_airflow.sh af variables set ultimo_snapshot ""` e novo Trigger |
+| O Trigger fica em **queued** | Já há uma execução do `ingestao_e_gold` rodando (só roda uma por vez). Espere terminar ou, no **Graph** dela, marque como falha; depois zere a `ultimo_snapshot` e dispare de novo |
 | Uma tarefa falhou | Clique nela → **Logs**, ou `bash infra/06_airflow.sh logs ingestao_e_gold <tarefa>`. Se for `job_producer_fbref`, veja os Registros do job (`snapshot não encontrado` = suba o CSV para `gs://futdados/cache/players_stats_2627.csv`) |
 | `403` em `gold_call` ou `job_producer_fbref` | Falta papel na conta `airflow-orquestrador`: rode de novo `bash infra/06_airflow.sh` (é idempotente) |
 | E-mail de alerta não chega | `bash infra/06_airflow.sh smtp` (senha de app do Gmail na VM), confira a Variable `alerta_email` e a caixa de spam. O GCP bloqueia a porta 25: o SMTP usa 587 |
@@ -227,7 +244,7 @@ gcloud run services update ballon-dor-api --region us-central1 --min-instances 0
 | 7:30–8:30 | Saúde e e-mail de alerta | Pessoa 3 |
 | 8:30–10:00 | Prova de dedup = 0 e encerramento | Pessoa 1 |
 
-Deixe a VM ligada e o túnel aberto, o Dataflow Running, a fila limpa (3.2), a API aquecida (3.4) e a `ultimo_snapshot` zerada (3.1) antes de começar. Se uma etapa não responder em 30 s, passe para o print dela.
+Deixe a VM ligada e o túnel aberto, o Dataflow Running, a fila limpa (3.2), e a API aquecida (3.4) antes de começar. A `ultimo_snapshot` é zerada só na hora do Trigger (seção 4). Se uma etapa não responder em 30 s, passe para o print dela.
 
 ---
 
