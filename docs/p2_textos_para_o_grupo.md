@@ -78,9 +78,9 @@ bash infra/01_setup.sh
 
 ## Avisos para os donos dos contratos
 
-- **Pessoa 1 (C2 + empacotamento Dataflow):**
+- **Pessoa 1 (C2):**
   - `pipeline/scoring.py` mantém a assinatura exata `build_instance(row)` e `ScoreWithApi(api_url, post_fn=None)`. Quando `api_url` é `None` (teste local), as linhas seguem com `score_status = 'sem_api'`.
-  - **Atenção ao `setup.py`:** hoje `setup.py` só inclui `packages=setuptools.find_packages(include=["ballon_common", "ballon_common.*"])`, e `streaming_pipeline.py` usa `save_main_session = False`. Para o worker remoto do Dataflow importar `pipeline.scoring`, vale incluir `"pipeline", "pipeline.*"` no `setup.py` (no PR da Pessoa 1 que liga o passo no grafo).
+  - Validado contra o grafo completo da `main` (`5 InferenciaCloudRun` + `BatchElements` + `setup.py` empacotando `pipeline/`): 43/43 testes passando.
 - **Pessoa 3 (C3):**
   - Cada item de `predicoes` em `POST /predict` agora traz `"score"` (campo estável do C3) mantendo `"predicted_ballon_dor_score"`.
   - A API recarrega automaticamente `feature_stats_*` do GCS a cada 1 h (`STATS_TTL_SECONDS=3600`) e falha na subida se a temporada atual (`CURRENT_SEASON=2627`) não estiver presente (A11).
