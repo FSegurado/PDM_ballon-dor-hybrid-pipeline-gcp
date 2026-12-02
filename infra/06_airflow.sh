@@ -10,6 +10,7 @@
 #   bash infra/06_airflow.sh ligar     # liga a VM antes de testar ou de apresentar
 #   bash infra/06_airflow.sh parar     # PARA a VM (parada, só o disco cobra). Faça isso ao terminar de testar
 #   bash infra/06_airflow.sh status    # estado da VM e do serviço
+#   bash infra/06_airflow.sh af dags list   # roda o CLI do Airflow dentro da VM (ex.: af dags trigger ingestao_e_gold)
 #   bash infra/06_airflow.sh tunel     # abre a interface em http://localhost:8080 (Ctrl+C fecha)
 #
 # Variáveis opcionais: ZONE, REPO_URL, REPO_BRANCH (padrão main), ALERTA_EMAIL, SMTP_USER.
@@ -40,6 +41,9 @@ case "${1:-criar}" in
     gcloud compute instances describe "${VM}" --zone "${ZONE}" --project "${PROJECT_ID}" --format 'value(status)'
     ssh_vm --command 'systemctl is-active airflow postgresql; sudo journalctl -u airflow -n 5 --no-pager'
     exit 0 ;;
+  af)
+    shift   # o que vem depois de `af` vai para o CLI do Airflow na VM, com o mesmo ambiente do serviço
+    ssh_vm --command "sudo -u airflow bash -c 'set -a; source /etc/airflow/airflow.env; set +a; exec /opt/airflow/.venv-airflow/bin/airflow $*'" ;;
   tunel)
     echo "Interface em http://localhost:8080 (no Cloud Shell: Visualização na Web, porta 8080). Usuário: admin."
     echo "Senha: gcloud compute ssh ... --command 'sudo cat /opt/airflow/home/standalone_admin_password.txt'"
@@ -54,7 +58,7 @@ case "${1:-criar}" in
     echo "Senha gravada em /etc/airflow/smtp.env na VM e Airflow reiniciado."
     exit 0 ;;
   criar) ;;
-  *) echo "Uso: bash infra/06_airflow.sh [criar|smtp|ligar|parar|status|tunel]" >&2; exit 1 ;;
+  *) echo "Uso: bash infra/06_airflow.sh [criar|smtp|ligar|parar|status|tunel|af ...]" >&2; exit 1 ;;
 esac
 
 [[ -n "${ALERTA_EMAIL}" ]] || echo "AVISO: ALERTA_EMAIL vazio; a Variable alerta_email ficará vazia e falhas não mandarão e-mail."
