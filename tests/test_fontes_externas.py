@@ -130,3 +130,65 @@ def test_montar_contexto_sem_rede():
     assert c.at["Harry Kane", "sel_gols"] == 1 and c.at["Harry Kane", "sel_campeao"] == 1
     assert c.at["Rodri", "bd_posicao_anterior"] == 2
     assert pd.isna(c.at["Harry Kane", "cl_fase"])
+
+
+TABELA = """{{#invoke:Sports table|main
+|name_MÖN=[[Borussia Mönchengladbach]] <!--nota-->
+|name_BAY={{fbaicon|GER}} [[FC Bayern Munich|Bayern Munich]]
+|name_RMA ={{fbaicon|ESP}} [[Real Madrid CF|Real Madrid]]
+|adjust_points_BAY = −2
+|update=11 October 2026<ref>{{cite web|url=x}}</ref>
+|match_BAY_MÖN=[[Der Klassiker|3–0]]
+| match_MÖN_BAY = 1–1{{efn|nota 9–9}}
+|match_RMA_BAY=[[El 2026–27 clásico|a]]
+|match_BAY_RMA=
+}}"""
+
+
+def test_placares_da_wikipedia():
+    times, jogos, ajustes, data = fx.placares_wiki(TABELA)
+    assert times["MÖN"] == ("Borussia Mönchengladbach", "")
+    assert times["BAY"] == ("Bayern Munich", "GER")
+    assert sorted(jogos) == [("BAY", "MÖN", 3, 0), ("MÖN", "BAY", 1, 1)]     # sem placar fica de fora
+    assert ajustes == {"BAY": -2} and data == "2026-10-11"
+
+
+def _baixa_em_andamento(pedidas):
+    def baixa(url):
+        pedidas.append(url)
+        if "champions-league" in url:
+            return None
+        if "football.json" in url:
+            return json.dumps({"matches": []})                   # openfootball sem jogos: atrasado
+        if "api.php" in url:
+            pagina = {"revisions": [{"slots": {"main": {"content": TABELA}}}]}
+            return json.dumps({"query": {"pages": [pagina]}})
+        return RANKING if "Ballon" in url else None
+    return baixa
+
+
+DF_2627 = pd.DataFrame({"league": ["GER-Bundesliga"], "season": ["2627"], "team": ["Bayern Munich"],
+                        "player": ["Harry Kane"], "nation": ["ENG"], "minutes": [500]})
+
+
+def test_temporada_em_andamento_usa_a_wikipedia():
+    pedidas = []
+    c = fx.montar_contexto(DF_2627, _baixa_em_andamento(pedidas), ate="2026-10-12").iloc[0]
+    assert c.jogos_liga == 2 and c.ppg == pytest.approx(1.0)     # 4 pontos menos 2, em 2 jogos
+    assert c.gols_time_liga == 4 and c.liga_atualizada_ate == "2026-10-11"
+    assert c.cl_fase == 1 and c.cl_jogos == 2
+    assert all("rvstart=2026-10-12" in u for u in pedidas if "api.php" in u)
+
+
+def test_temporada_encerrada_nao_le_tabelas_da_wikipedia():
+    assert fx.em_andamento(2627, "2027-06-30") and not fx.em_andamento(2627, "2027-07-01")
+    pedidas = []
+    fx.montar_contexto(DF_2627, _baixa_em_andamento(pedidas), ate="2027-08-01")
+    assert not any("api.php" in u for u in pedidas)
+
+
+def test_wikipedia_fora_do_ar_nao_derruba_a_coleta():
+    def baixa(url):
+        raise OSError("sem rede")
+    assert fx.liga_wiki(2627, "ESP-La Liga", baixa) is None
+    assert fx.champions_wiki(2627, baixa) == {}

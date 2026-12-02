@@ -13,6 +13,8 @@ Retreino com dados do [openfootball](https://github.com/openfootball) (CC0) e da
 | `requirements.txt`, `requirements-bq.txt` | versões das bibliotecas de cada passo |
 | `criar.sql` | importa o modelo no BigQuery e gera o top 30 de 2026 |
 | `experimento.py` | primeiro experimento (versões 0 a 11) |
+| `testar_modelo.py` | bateria de testes antes de publicar o modelo; resultado em `resultados/testes_modelo.csv` |
+| `achar_data.py`, `exportar_testes.sh` | data que os dados de 2026-27 cobrem; consultas (só leitura) que a bateria usa |
 | `conferir.py`, `conferir_gancho.py` | conferências do leitor das fontes e do crawler |
 | `resultados/` | tabelas de acertos, saída do retreino e listas de top 30 |
 | `modelos/modelo_bigquery.json` | o modelo importado no BigQuery (sem treinar no prêmio de 2026) |
@@ -46,6 +48,17 @@ experimento/.venv-bq/bin/python  experimento/preparar_bq.py experimento  # gera 
 ```
 
 A tabela `gold.player_season_features` é refeita pela DAG e as fontes abertas são atualizadas, então os números podem mudar um pouco.
+
+## Testar antes de publicar
+
+No Cloud Shell, `bash exportar_testes.sh` gera quatro CSV em `~/exp/testes/`; coloque-os em `experimento/testes/export/`. Depois do retreino e do preparo:
+
+```bash
+experimento/.venv-bq/bin/python experimento/achar_data.py experimento producer 2026-10-09,2026-10-12
+experimento/.venv-bq/bin/python experimento/testar_modelo.py experimento producer 2026-10-12
+```
+
+Em 02/12: 13 testes aprovados e 1 reprovado (o vencedor de 2026 fica em 5º no modelo novo e em 3º no oficial). Os números de 2026-27 que estão no projeto cobrem os jogos até cerca de 12/10, embora a carga seja de 21/11.
 
 ## Recriar a cópia no BigQuery
 

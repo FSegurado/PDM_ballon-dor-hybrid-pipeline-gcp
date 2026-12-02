@@ -8,6 +8,10 @@ tabela "standard" do FBref não traz:
   * gols do jogador e campanha da seleção em Copa do Mundo, Eurocopa e Copa América (openfootball);
   * posição do jogador na Bola de Ouro anterior (Wikipedia).
 
+Na temporada em andamento o openfootball costuma atrasar: os placares das ligas e da fase de liga da
+Champions na Wikipedia são lidos também, e vale a fonte com mais jogos. Temporadas encerradas usam
+só o openfootball. O mata-mata da Champions também só vem do openfootball.
+
 O resultado vai para um arquivo próprio (`<csv>_contexto.csv`): o CSV principal, que é o contrato
 com o pipeline, não muda. Uso sem o FBref:  python producer/fontes_externas.py players_stats_final.csv
 """
@@ -17,15 +21,19 @@ import difflib
 import json
 import re
 import sys
+import time
 import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import date
 
 import pandas as pd
 
 RAW = "https://raw.githubusercontent.com/openfootball"
 WIKI = "https://en.wikipedia.org/w/index.php?title={}&action=raw"
+WIKI_NA_DATA = ("https://en.wikipedia.org/w/api.php?action=query&prop=revisions&titles={}&rvlimit=1&rvdir=older"
+                "&rvstart={}T23:59:59Z&rvprop=content&rvslots=main&format=json&formatversion=2")
 USER_AGENT = "pdm-ballon-dor-research/1.0"
 
 LIGAS = {"ENG-Premier League": ("en", "ENG"), "ESP-La Liga": ("es", "ESP"), "ITA-Serie A": ("it", "ITA"),
@@ -71,7 +79,7 @@ ALIAS = {
     "marseille": "olympique marseille", "rennes": "stade rennais", "brest": "stade brestois",
     "bayern munich": "bayern munchen", "west brom": "west bromwich albion", "west ham": "west ham united",
     "st etienne": "saint etienne", "mainz 05": "mainz", "hamburg": "hamburger", "hamburger sv": "hamburger",
-    "athletic club": "athletic",
+    "athletic club": "athletic", "inter milan": "internazionale milano",
 }
 LIXO = {"fc", "cf", "ac", "sc", "ssc", "as", "us", "rc", "ud", "cd", "sv", "vfb", "vfl", "tsg", "afc", "ca", "sd",
         "club", "de", "futbol", "calcio", "bc", "cfc", "acf", "uc", "ss", "rcd", "ogc", "losc", "aj", "sco", "ol"}
@@ -90,14 +98,18 @@ def norm(s) -> str:
 def baixar(url: str) -> str | None:
     """Texto da URL, ou None se o arquivo ainda não existe (404)."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return r.read().decode("utf-8")
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            print(f"[!] fonte ainda não publicada: {url}")
-            return None
-        raise
+    for tentativa in range(4):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return r.read().decode("utf-8")
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                print(f"[!] fonte ainda não publicada: {url}")
+                return None
+            if e.code != 429 or tentativa == 3:          # 429: pedidos demais; espera o que o site pedir
+                raise
+            pedido = e.headers.get("Retry-After", "") if e.headers else ""
+            time.sleep(min(int(pedido), 120) if pedido.isdigit() else 15 * (tentativa + 1))
 
 
 def _limpa(n: str) -> str:
@@ -124,21 +136,19 @@ def casar_times(fbref, outros) -> dict:
 
 
 # ------------------------------------------------------------------ leitura das fontes
-def campanha_liga(texto: str) -> pd.DataFrame:
-    tab, ultima = {}, ""
-    for x in json.loads(texto)["matches"]:
-        sc = x.get("score")
-        if isinstance(sc, dict):
-            sc = sc.get("ft")
-        if not sc:
-            continue
-        ultima = max(ultima, x.get("date", ""))
-        for t, gf, gc in ((x["team1"], sc[0], sc[1]), (x["team2"], sc[1], sc[0])):
+def _tabela_liga(jogos, ultima: str, ajustes=None) -> pd.DataFrame:
+    """Campanha de cada time a partir de [(time1, time2, gols1, gols2)]. ajustes: pontos tirados ou dados."""
+    tab = {}
+    for t1, t2, g1, g2 in jogos:
+        for t, gf, gc in ((t1, g1, g2), (t2, g2, g1)):
             r = tab.setdefault(t, [0, 0, 0, 0])
             r[0] += 1
             r[1] += 3 if gf > gc else 1 if gf == gc else 0
             r[2] += gf
             r[3] += gc
+    for t, pontos in (ajustes or {}).items():
+        if t in tab:
+            tab[t][1] += pontos
     t = pd.DataFrame([(k, v[0], v[1] / v[0], (v[2] - v[3]) / v[0], v[2]) for k, v in tab.items()],
                      columns=["time", "jogos_liga", "ppg", "saldo_por_jogo", "gols_time_liga"])
     t = t.sort_values(["ppg", "saldo_por_jogo"], ascending=False).reset_index(drop=True)
@@ -147,6 +157,19 @@ def campanha_liga(texto: str) -> pd.DataFrame:
     t["campeao_liga"] = ((t.posicao_liga == 1) & terminou).astype(int)
     t["liga_atualizada_ate"] = ultima
     return t
+
+
+def campanha_liga(texto: str) -> pd.DataFrame:
+    jogos, ultima = [], ""
+    for x in json.loads(texto)["matches"]:
+        sc = x.get("score")
+        if isinstance(sc, dict):
+            sc = sc.get("ft")
+        if not sc:
+            continue
+        ultima = max(ultima, x.get("date", ""))
+        jogos.append((x["team1"], x["team2"], sc[0], sc[1]))
+    return _tabela_liga(jogos, ultima)
 
 
 def campanha_champions(texto: str):
@@ -298,6 +321,90 @@ def ranking_bola_de_ouro(texto: str) -> list[tuple[int, str]]:
     return saida
 
 
+# ------------------------------------------------------------------ temporada em andamento (Wikipedia)
+def placares_wiki(texto: str):
+    """Lê uma tabela "Sports table" da Wikipedia.
+
+    Retorna ({sigla: (nome, país)}, [(sigla1, sigla2, gols1, gols2)], {sigla: ajuste de pontos}, data).
+    Jogos sem placar (vazios ou só com nota) ficam de fora. O país só existe na tabela da Champions.
+    """
+    s = re.sub(r"<!--.*?-->", "", texto, flags=re.S)
+    s = re.sub(r"<ref[^>]*/>|<ref[^>]*>.*?</ref>", "", s, flags=re.S)
+    s = re.sub(r"\[\[(?:[^\[\]|]*\|)?([^\[\]|]*)\]\]", r"\1", s)
+    times = {}
+    for sigla, valor in re.findall(r"\|[ \t]*name_(\w+?)[ \t]*=([^\n]*)", s):
+        pais = re.search(r"\{\{\s*fbaicon\s*\|\s*(\w{3})", valor)
+        nome = re.sub(r"\{\{[^{}]*\}\}", "", valor).split("|")[0].strip()
+        if nome:
+            times[sigla] = (nome, pais[1] if pais else "")
+    jogos = {}
+    for a, b, valor in re.findall(r"\|[ \t]*match_([^\W_]+)_([^\W_]+)[ \t]*=([^\n|]*)", s):
+        placar = re.match(r"[ \t']*(\d{1,2})[ \t]*[–−-][ \t]*(\d{1,2})", valor)
+        if placar and a in times and b in times:
+            jogos[(a, b)] = (a, b, int(placar[1]), int(placar[2]))
+    ajustes = {k: int(v.replace("−", "-"))
+               for k, v in re.findall(r"\|[ \t]*adjust_points_(\w+?)[ \t]*=[ \t]*([-−+]?\d+)", s)}
+    m = re.search(r"\|[ \t]*update[ \t]*=[ \t]*(\d{1,2} [A-Za-z]+ \d{4})", s)
+    data = pd.to_datetime(m[1], format="%d %B %Y").strftime("%Y-%m-%d") if m else ""
+    return times, list(jogos.values()), ajustes, data
+
+
+def pagina_wiki(titulo: str, baixa=baixar, ate: str | None = None) -> str | None:
+    """Texto wiki da página: a versão atual, ou a que valia no fim do dia `ate` (AAAA-MM-DD)."""
+    nome = urllib.parse.quote(titulo.replace(" ", "_"))
+    if ate is None:
+        return baixa(WIKI.format(nome))
+    resposta = baixa(WIKI_NA_DATA.format(nome, ate))
+    if not resposta:
+        return None
+    versoes = json.loads(resposta)["query"]["pages"][0].get("revisions")
+    return versoes[0]["slots"]["main"]["content"] if versoes else None
+
+
+def _tabela_wiki(titulos, baixa, ate):
+    """Primeira das páginas que tiver placares; None se nenhuma tiver ou se a Wikipedia falhar."""
+    for titulo in titulos:
+        try:
+            texto = pagina_wiki(titulo, baixa, ate)
+        except (OSError, ValueError) as e:      # sem a reserva, a coleta segue só com o openfootball
+            print(f"[!] não consegui ler a Wikipedia ({titulo}): {e}")
+            continue
+        if texto:
+            lida = placares_wiki(texto)
+            if lida[1]:
+                return lida
+    return None
+
+
+def liga_wiki(temporada: int, liga: str, baixa=baixar, ate: str | None = None) -> pd.DataFrame | None:
+    nome = f"20{temporada // 100:02d}–{temporada % 100:02d} {liga.split('-', 1)[1]}"
+    lida = _tabela_wiki([f"Template:{nome} table", nome], baixa, ate)
+    if not lida:
+        return None
+    times, jogos, ajustes, data = lida
+    return _tabela_liga([(times[a][0], times[b][0], x, y) for a, b, x, y in jogos], data,
+                        {times[k][0]: v for k, v in ajustes.items() if k in times})
+
+
+def champions_wiki(temporada: int, baixa=baixar, ate: str | None = None) -> dict:
+    """Fase de liga da Champions no formato de campanha_champions (fase 1)."""
+    nome = f"20{temporada // 100:02d}–{temporada % 100:02d} UEFA Champions League league phase"
+    lida = _tabela_wiki([f"Template:{nome} table"], baixa, ate)
+    if not lida:
+        return {}
+    times, jogos, _, _ = lida
+    n = {}
+    for a, b, _x, _y in jogos:
+        for sigla in (a, b):
+            n[times[sigla]] = n.get(times[sigla], 0) + 1
+    return {time: (1, total) for time, total in n.items()}
+
+
+def em_andamento(temporada: int, ate: str | None = None) -> bool:
+    """A temporada 2627 vai até 30/06/2027; ate (AAAA-MM-DD) substitui a data de hoje."""
+    return (ate or date.today().isoformat()) < f"20{temporada % 100:02d}-07-01"
+
+
 # ------------------------------------------------------------------ casamento de jogadores
 def mesmo_jogador(nome_fonte: str, jogadores: pd.DataFrame) -> pd.Index:
     """Linha de `jogadores` (colunas nome, minutos e, se houver, forca) que corresponde ao nome da fonte.
@@ -335,8 +442,11 @@ def ano_do_premio_anterior(temporada: int) -> int:
     return 2019 if ano == 2020 else ano    # não houve Bola de Ouro em 2020
 
 
-def montar_contexto(df: pd.DataFrame, baixa=baixar) -> pd.DataFrame:
-    """Recebe linhas com league, season, team, player, nation, minutes e devolve o contexto de cada uma."""
+def montar_contexto(df: pd.DataFrame, baixa=baixar, ate: str | None = None) -> pd.DataFrame:
+    """Recebe linhas com league, season, team, player, nation, minutes e devolve o contexto de cada uma.
+
+    ate (AAAA-MM-DD) pede as tabelas da Wikipedia como estavam naquele dia, para casar com uma coleta antiga.
+    """
     base = pd.DataFrame({
         "league": df["league"], "season": df["season"].astype(int), "team": df["team"], "player": df["player"],
         "nation": df["nation"].astype(str).str.strip().str[-3:].str.upper(),
@@ -353,7 +463,11 @@ def montar_contexto(df: pd.DataFrame, baixa=baixar) -> pd.DataFrame:
         pasta = f"20{temporada // 100:02d}-{temporada % 100:02d}"
         cl_txt = baixa(f"{RAW}/champions-league/master/{pasta}/cl.txt")
         cl = campanha_champions(cl_txt) if cl_txt else {}
-        if not cl_txt:
+        if em_andamento(int(temporada), ate):
+            reserva = champions_wiki(int(temporada), baixa, ate)
+            if sum(j for _, j in reserva.values()) > sum(j for _, j in cl.values()):
+                cl = reserva
+        if not cl:
             out.loc[doano.index, ["cl_fase", "cl_jogos", "cl_campeao"]] = pd.NA
         for liga, grupo in doano.groupby("league"):
             if liga not in LIGAS:
@@ -361,8 +475,13 @@ def montar_contexto(df: pd.DataFrame, baixa=baixar) -> pd.DataFrame:
             codigo, pais = LIGAS[liga]
             clubes = list(grupo.team.dropna().unique())
             texto = baixa(f"{RAW}/football.json/master/{pasta}/{codigo}.1.json")
-            if texto:
-                t = campanha_liga(texto).set_index("time")
+            t = campanha_liga(texto) if texto else None
+            if em_andamento(int(temporada), ate):
+                reserva = liga_wiki(int(temporada), liga, baixa, ate)
+                if reserva is not None and (t is None or reserva.jogos_liga.sum() > t.jogos_liga.sum()):
+                    t = reserva
+            if t is not None and not t.empty:
+                t = t.set_index("time")
                 pares = casar_times(clubes, list(t.index))
                 for clube in clubes:
                     if clube not in pares:
