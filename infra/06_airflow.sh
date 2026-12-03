@@ -99,7 +99,10 @@ bq --location "${BQ_LOCATION}" --project_id "${PROJECT_ID}" query --use_legacy_s
   "GRANT \`roles/bigquery.dataEditor\`, \`roles/bigquery.dataViewer\` ON SCHEMA \`${PROJECT_ID}.gold\` TO 'serviceAccount:${AF_SA}'" >/dev/null
 bq --location "${BQ_LOCATION}" --project_id "${PROJECT_ID}" query --use_legacy_sql=false --quiet \
   "GRANT \`roles/bigquery.dataViewer\` ON SCHEMA \`${PROJECT_ID}.silver\` TO 'serviceAccount:${AF_SA}'" >/dev/null
-echo "   dataset gold: dataEditor + dataViewer; dataset silver: dataViewer"
+# a view gold.qualidade_streaming (qualidade_dados do saude_servicos) conta brutos e rejeitados na Bronze
+bq --location "${BQ_LOCATION}" --project_id "${PROJECT_ID}" query --use_legacy_sql=false --quiet \
+  "GRANT \`roles/bigquery.dataViewer\` ON SCHEMA \`${PROJECT_ID}.bronze\` TO 'serviceAccount:${AF_SA}'" >/dev/null
+echo "   dataset gold: dataEditor + dataViewer; datasets silver e bronze: dataViewer"
 # bucket de dados: o DAG lê o snapshot (generation) e o CALL regrava as estatísticas da API em
 # models/ballon_dor_btree/ com EXPORT DATA ... overwrite=true, o que exige apagar objetos (objectAdmin).
 gcloud storage buckets add-iam-policy-binding "gs://${DATA_BUCKET}" --member "serviceAccount:${AF_SA}" \
