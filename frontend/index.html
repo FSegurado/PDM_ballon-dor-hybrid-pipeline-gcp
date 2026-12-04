@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ranking parcial Ballon d'Or 2027</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --line:#262a33; --txt:#e8e8ea; --dim:#9aa0aa; --ouro:#d4a63a; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--txt); }
+  main { max-width:1100px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { margin:0; font-size:26px; } h1 span { color:var(--ouro); }
+  .sub { color:var(--dim); margin:4px 0 20px; }
+  .barra { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-bottom:20px; }
+  .abas button { background:var(--card); color:var(--txt); border:1px solid var(--line); padding:8px 14px; cursor:pointer; font:inherit; }
+  .abas button:first-child { border-radius:8px 0 0 8px; } .abas button:last-child { border-radius:0 8px 8px 0; }
+  .abas button[aria-pressed="true"] { background:var(--ouro); color:#111; border-color:var(--ouro); font-weight:600; }
+  input { background:var(--card); color:var(--txt); border:1px solid var(--line); border-radius:8px; padding:8px 12px; font:inherit; min-width:220px; }
+  .status { color:var(--dim); margin-left:auto; font-size:13px; }
+  .podio { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px; margin-bottom:20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; }
+  .card .pos { color:var(--ouro); font-size:28px; font-weight:700; }
+  .card .nome { font-size:18px; font-weight:600; margin:4px 0; }
+  .card .info { color:var(--dim); font-size:13px; }
+  table { width:100%; border-collapse:collapse; background:var(--card); border-radius:12px; overflow:hidden; }
+  th, td { padding:10px 12px; text-align:left; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--dim); font-weight:500; font-size:13px; }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .score { display:flex; align-items:center; gap:8px; justify-content:flex-end; }
+  .score i { display:block; height:6px; background:var(--ouro); border-radius:3px; }
+  .tabela { overflow-x:auto; }
+  .erro { background:#3a1d1d; border:1px solid #7a2e2e; padding:12px; border-radius:8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Ranking parcial <span>Ballon d'Or 2027</span></h1>
+  <p class="sub" id="sub">Temporada 2026-27 em andamento: previsão do modelo sobre os dados que chegam pelo streaming.</p>
+
+  <div class="barra">
+    <div class="abas" role="group" aria-label="Fonte do ranking">
+      <button data-fonte="parcial" aria-pressed="true">Gold (CALL do Airflow)</button>
+      <button data-fonte="tempo_real" aria-pressed="false">Tempo real (API no streaming)</button>
+    </div>
+    <input id="busca" type="search" placeholder="Filtrar jogador, clube ou liga" aria-label="Filtrar">
+    <span class="status" id="status" aria-live="polite">carregando...</span>
+  </div>
+
+  <div id="erro"></div>
+  <section class="podio" id="podio" aria-label="Top 3"></section>
+  <div class="tabela">
+    <table>
+      <thead><tr>
+        <th class="num">#</th><th>Jogador</th><th>Clube</th><th>Liga</th><th>Pos</th>
+        <th class="num">Min</th><th class="num">G/90</th><th class="num">A/90</th><th class="num">Score</th>
+      </tr></thead>
+      <tbody id="linhas"></tbody>
+    </table>
+  </div>
+</main>
+<script>
+const SUB = {
+  parcial: "Temporada 2026-27 em andamento: ML.PREDICT do modelo sobre a Gold híbrida, refeita pelo Airflow a cada snapshot novo.",
+  tempo_real: "Temporada 2026-27 em andamento: último score de cada jogador, calculado pela API no Cloud Run durante o streaming.",
+};
+let fonte = "parcial", dados = [];
+
+const num = (v, casas = 2) => v == null ? "–" : Number(v).toFixed(casas);
+const celula = (tr, texto, cls) => { const td = tr.insertCell(); td.textContent = texto; if (cls) td.className = cls; return td; };
+
+function desenhar() {
+  const q = document.getElementById("busca").value.trim().toLowerCase();
+  const lista = q ? dados.filter(j => [j.player, j.clube, j.league].join(" ").toLowerCase().includes(q)) : dados;
+  const max = Math.max(...dados.map(j => j.score || 0), 1e-9);
+
+  const podio = document.getElementById("podio");
+  podio.replaceChildren(...(q ? [] : dados.slice(0, 3)).map(j => {
+    const c = document.createElement("div"); c.className = "card";
+    for (const [cls, t] of [["pos", j.posicao + "º"], ["nome", j.player], ["info", `${j.clube} · ${j.league}`], ["info", `score ${num(j.score)}`]]) {
+      const d = document.createElement("div"); d.className = cls; d.textContent = t; c.append(d);
+    }
+    return c;
+  }));
+
+  const tbody = document.getElementById("linhas");
+  tbody.replaceChildren();
+  for (const j of lista) {
+    const tr = tbody.insertRow();
+    celula(tr, j.posicao, "num"); celula(tr, j.player); celula(tr, j.clube); celula(tr, j.league); celula(tr, j.pos);
+    celula(tr, j.minutes ?? "–", "num"); celula(tr, num(j.goals_per90)); celula(tr, num(j.assists_per90));
+    tr.cells[6].className = tr.cells[7].className = "num";
+    const td = celula(tr, "", "num"), box = document.createElement("div"), barra = document.createElement("i"), t = document.createElement("span");
+    box.className = "score"; barra.style.width = Math.max(4, 80 * (j.score || 0) / max) + "px"; t.textContent = num(j.score);
+    box.append(barra, t); td.append(box);
+  }
+  if (!lista.length) celula(tbody.insertRow(), dados.length ? "Nenhum jogador com esse filtro." : "Sem dados ainda: rode o DAG ingestao_e_gold.").colSpan = 9;
+}
+
+async function carregar() {
+  const status = document.getElementById("status"), erro = document.getElementById("erro");
+  try {
+    const r = await fetch(`ranking?fonte=${fonte}&limite=200`);
+    if (!r.ok) throw new Error(`HTTP ${r.status}: ${await r.text()}`);
+    dados = (await r.json()).jogadores;
+    erro.replaceChildren();
+    const quando = dados[0]?.atualizado_em ? new Date(dados[0].atualizado_em).toLocaleString("pt-BR") : "–";
+    const rodadas = dados[0]?.rodadas_jogadas != null ? ` · rodada ${dados[0].rodadas_jogadas} de ${dados[0].rodadas_total}` : "";
+    status.textContent = `${dados.length} jogadores · atualizado em ${quando}${rodadas}`;
+  } catch (e) {
+    const d = document.createElement("div"); d.className = "erro"; d.textContent = "Erro ao ler o ranking: " + e.message;
+    erro.replaceChildren(d); status.textContent = "";
+  }
+  desenhar();
+}
+
+document.querySelectorAll(".abas button").forEach(b => b.onclick = () => {
+  fonte = b.dataset.fonte;
+  document.querySelectorAll(".abas button").forEach(x => x.setAttribute("aria-pressed", x === b));
+  document.getElementById("sub").textContent = SUB[fonte];
+  carregar();
+});
+document.getElementById("busca").oninput = desenhar;
+carregar();
+setInterval(carregar, 30000);  // o ranking em tempo real muda enquanto o Dataflow roda
+</script>
+</body>
+</html>
